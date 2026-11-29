@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from "@/services/supabase";
+import { calcularMes, diasDelMes, hoyLima } from "@/features/asistencia/utils/asistenciaCalculos";
 import { Briefcase, Paperclip, X } from 'lucide-react'
 
 const MEDIOS = ['Transferencia', 'Yape', 'Plin', 'Depósito bancario', 'Otro']
@@ -147,17 +148,20 @@ export default function AdminCuentas({ onVolver, notificar }) {
     const m = String(o.periodo || o.fecha_vencimiento || '').slice(0, 7)
     if (!m) return null
     const primero = `${m}-01`, ultimo = diasDelMes(m).at(-1)
-    const [c, h, a, x, r] = await Promise.all([
+    const [c, h, a, x, r, pr] = await Promise.all([
       supabase.from('asistencia_empleados').select('activo, control_desde').eq('usuario_id', o.empleado_id).maybeSingle(),
       supabase.from('asistencia_horarios').select('*').eq('usuario_id', o.empleado_id),
       supabase.from('asistencias').select('*').eq('usuario_id', o.empleado_id).gte('fecha', primero).lte('fecha', ultimo),
       supabase.from('asistencia_excepciones').select('*').gte('fecha', primero).lte('fecha', ultimo),
-      supabase.from('asistencia_reglas').select('*').eq('id', 1).maybeSingle()
+      supabase.from('asistencia_reglas').select('*').eq('id', 1).maybeSingle(),
+      // programación por fecha (±1 semana por el descanso semanal); si aún no existe la tabla, se ignora
+      supabase.from('asistencia_programacion').select('*').eq('usuario_id', o.empleado_id).gte('fecha', sumarDias(primero, -7)).lte('fecha', sumarDias(ultimo, 7))
     ])
     if ([c, h, a, x, r].some((z) => z.error)) return null              // aún no se ejecutó el SQL: no estorba
-    if (!c.data?.activo || !h.data?.length) return { sin: true, mes: m }
+    const programacion = pr.error ? [] : pr.data || []
+    if (!c.data?.activo || (!h.data?.length && !programacion.length)) return { sin: true, mes: m }
     return calcularMes({ mes: m, hoy: hoyLima(), usuarioId: o.empleado_id, control_desde: c.data.control_desde,
-      horarios: h.data, asistencias: a.data || [], excepciones: x.data || [], reglas: r.data || {}, sueldo: Number(o.monto_total) })
+      horarios: h.data, programacion, asistencias: a.data || [], excepciones: x.data || [], reglas: r.data || {}, sueldo: Number(o.monto_total) })
   }
   const abrirPago = (o) => {
     setModal({ t: 'pago', d: { o, monto: String(Number(o.saldo).toFixed(2)), fecha_pago: hoy, medio: 'Transferencia',
@@ -654,11 +658,14 @@ export default function AdminCuentas({ onVolver, notificar }) {
                 <p className="text-zinc-700">
                   {d.asis.faltas.length} falta{d.asis.faltas.length === 1 ? '' : 's'} · {d.asis.tardanzas.cantidad} tardanza{d.asis.tardanzas.cantidad === 1 ? '' : 's'}
                   {d.asis.tardanzas.cantidad > 0 && ` (${d.asis.tardanzas.minutosEfectivos} min)`}
+                  {d.asis.salidasAnticipadas?.cantidad > 0 && ` · ${d.asis.salidasAnticipadas.cantidad} salida${d.asis.salidasAnticipadas.cantidad === 1 ? '' : 's'} anticipada${d.asis.salidasAnticipadas.cantidad === 1 ? '' : 's'} (${d.asis.salidasAnticipadas.minutosEfectivos} min)`}
                 </p>
                 {d.asis.descuentoTotal > 0 ? (
                   <>
                     <p className="mt-1 text-zinc-700">Descuento sugerido: <b className="text-red-600">{soles(d.asis.descuentoTotal)}</b>
-                      <span className="text-xs text-zinc-500"> (faltas {soles(d.asis.descuentoFaltas)} + tardanzas {soles(d.asis.descuentoTardanza)})</span></p>
+                      <span className="text-xs text-zinc-500"> (faltas {soles(d.asis.descuentoFaltas)}
+                        {d.asis.descuentoDescanso > 0 && <> + descanso {soles(d.asis.descuentoDescanso)}</>} + tardanzas {soles(d.asis.descuentoTardanza)}
+                        {d.asis.descuentoSalidaAnticipada > 0 && <> + salida anticipada {soles(d.asis.descuentoSalidaAnticipada)}</>})</span></p>
                     {Math.abs(Number(o.descuento || 0) - d.asis.descuentoTotal) <= 0.009
                       ? <p className="mt-1 text-xs text-emerald-700">Ya está aplicado en esta cuenta.</p>
                       : (

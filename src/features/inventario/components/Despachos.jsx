@@ -2,8 +2,8 @@
 // Pedidos para entrega por motorizado, envío a provincia o recojo.
 // Toda escritura pasa por funciones de la base (crear_pedido, actualizar_pedido,
 // cambiar_estado_pedido): el precio sale del catálogo y el stock se reserva ahí.
-import { useEffect, useMemo, useState } from 'react'
-import { Truck, X, Plus, Paperclip, Wallet, Check, AlertTriangle } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Truck, Plus, X, Paperclip, TriangleAlert, Wallet, Check, Search } from 'lucide-react'
 
 const sinTildes = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -12,11 +12,11 @@ const soles = (n) => `S/ ${Number(n || 0).toFixed(2)}`
 
 const ESTADOS = {
   por_preparar: ['Por preparar', 'bg-zinc-100 text-zinc-700'],
-  empacado: ['Empacado', 'bg-blue-100 text-blue-800'],
-  en_ruta: ['En ruta', 'bg-amber-100 text-amber-800'],
-  fallido: ['Entrega fallida', 'bg-red-100 text-red-700'],
-  entregado: ['Entregado', 'bg-emerald-100 text-emerald-800'],
-  devuelto: ['Devuelto', 'bg-purple-100 text-purple-800'],
+  empacado: ['Empacado', 'bg-blue-50 text-blue-700'],
+  en_ruta: ['En ruta', 'bg-amber-50 text-amber-700'],
+  fallido: ['Entrega fallida', 'bg-red-50 text-red-700'],
+  entregado: ['Entregado', 'bg-emerald-50 text-emerald-700'],
+  devuelto: ['Devuelto', 'bg-purple-50 text-purple-700'],
   cancelado: ['Cancelado', 'bg-zinc-100 text-zinc-400'],
 }
 const TIPOS = { motorizado: 'Motorizado', provincia: 'Provincia', recojo: 'Recojo' }
@@ -29,11 +29,12 @@ const VISTAS = {
 const NOMBRE_VISTA = { activos: 'Activos', entregados: 'Entregados', cerrados: 'Cancelados y devueltos' }
 const AGENCIAS = ['Olva Courier', 'Shalom', 'Marvisur', 'Cruz del Sur Cargo', 'Otra']
 const SELECT_PEDIDO = '*, pedido_items(producto_id, cantidad, precio_unitario), pedido_pagos(id, monto, concepto, medio, recibido_por, operacion, estado, nota, motivo_rechazo, created_at)'
-const IN = 'w-full rounded-xl border bg-white px-3 py-2 text-sm'
+const INBASE = 'rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition disabled:bg-zinc-50 disabled:text-zinc-500'
+const IN = `w-full ${INBASE}`
 
 function Campo({ etiqueta, className = '', children }) {
   return (
-    <label className={`block text-xs font-medium text-zinc-600 ${className}`}>
+    <label className={`block text-xs font-bold text-zinc-600 ${className}`}>
       {etiqueta}
       <div className="mt-1 font-normal">{children}</div>
     </label>
@@ -162,13 +163,13 @@ function Comprobantes({ supabase, pedido, puedeEditar, onError, onGuardado }) {
 
   return (
     <div className="rounded-xl border border-dashed border-zinc-300 p-3">
-      <p className="mb-1 text-xs font-medium text-zinc-600">Guía de la agencia</p>
+      <p className="mb-1 text-xs font-bold text-zinc-600">Guía de la agencia</p>
 
       {archivos.length === 0 && !lectura && <p className="text-xs text-zinc-400">Todavía no hay guía adjunta.</p>}
       <ul className="space-y-1">
         {archivos.map((a) => (
           <li key={a.id} className="flex items-center gap-2 text-sm">
-            <Paperclip className="w-4 h-4 text-zinc-400" />
+            <Paperclip className="w-4 h-4" />
             <button type="button" onClick={() => ver(a)} className="truncate text-blue-600 hover:underline">{a.nombre}</button>
             <span className="text-xs text-zinc-400">{new Date(a.created_at).toLocaleDateString()}</span>
           </li>
@@ -180,21 +181,21 @@ function Comprobantes({ supabase, pedido, puedeEditar, onError, onGuardado }) {
       {lectura && !lectura.leyendo && (
         <div className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
           <p className="text-sm font-bold text-zinc-800">Revisa lo que se leyó de la guía</p>
-          {lectura.avisos.map((a, i) => <p key={i} className="text-xs text-amber-800"><AlertTriangle className="inline w-3.5 h-3.5 -mt-0.5 mr-1" />{a}</p>)}
+          {lectura.avisos.map((a, i) => <p key={i} className="text-xs text-amber-800"><TriangleAlert className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />{a}</p>)}
           {noCoincide && (
             <p className="text-xs font-bold text-red-700">
-              <AlertTriangle className="inline w-3.5 h-3.5 -mt-0.5 mr-1" />El destinatario de la guía ({lectura.destinatario}) no se parece al del pedido. Verifica que sea la guía correcta.
+              <TriangleAlert className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />El destinatario de la guía ({lectura.destinatario}) no se parece al del pedido. Verifica que sea la guía correcta.
             </p>
           )}
           {reemplaza && (
-            <p className="text-xs font-bold text-red-700"><AlertTriangle className="inline w-3.5 h-3.5 -mt-0.5 mr-1" />Este pedido ya tiene la orden {pedido.guia}; al guardar se reemplazará.</p>
+            <p className="text-xs font-bold text-red-700"><TriangleAlert className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />Este pedido ya tiene la orden {pedido.guia}; al guardar se reemplazará.</p>
           )}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <label className="block text-xs font-medium text-zinc-600">N.º de orden
+            <label className="block text-xs font-bold text-zinc-600">N.º de orden
               <input className={`${IN} mt-1 font-normal`} value={lectura.guia} inputMode="numeric"
                 onChange={(e) => setLectura({ ...lectura, guia: e.target.value })} />
             </label>
-            <label className="block text-xs font-medium text-zinc-600">Código de orden
+            <label className="block text-xs font-bold text-zinc-600">Código de orden
               <input className={`${IN} mt-1 font-normal`} value={lectura.codigo}
                 onChange={(e) => setLectura({ ...lectura, codigo: e.target.value })} />
             </label>
@@ -208,7 +209,7 @@ function Comprobantes({ supabase, pedido, puedeEditar, onError, onGuardado }) {
           <div className="flex gap-2">
             <button type="button" onClick={() => setLectura(null)} className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-bold text-zinc-700">Cancelar</button>
             <button type="button" disabled={guardando} onClick={guardar}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+              className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
               {lectura.guia.trim() || lectura.codigo.trim() ? 'Guardar en el pedido' : 'Adjuntar sin datos'}
             </button>
           </div>
@@ -216,7 +217,7 @@ function Comprobantes({ supabase, pedido, puedeEditar, onError, onGuardado }) {
       )}
 
       {puedeEditar && !lectura && (
-        <label className="mt-2 inline-block cursor-pointer rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-900">
+        <label className="mt-2 inline-block cursor-pointer rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-800">
           Adjuntar guía (foto o PDF)
           <input type="file" accept="application/pdf,image/jpeg,image/png" onChange={elegir} className="hidden" />
         </label>
@@ -231,9 +232,9 @@ function Comprobantes({ supabase, pedido, puedeEditar, onError, onGuardado }) {
 const MEDIOS = { yape: 'Yape', plin: 'Plin', transferencia: 'Transferencia', efectivo: 'Efectivo', otro: 'Otro' }
 const CONCEPTOS = { adelanto: 'Adelanto', saldo: 'Saldo', total: 'Pago total', envio: 'Envío (carrera)', otro: 'Otro' }
 const ESTADO_PAGO = {
-  por_confirmar: ['Por confirmar', 'bg-amber-100 text-amber-800'],
-  confirmado: ['Confirmado', 'bg-emerald-100 text-emerald-800'],
-  rechazado: ['Rechazado', 'bg-red-100 text-red-700'],
+  por_confirmar: ['Por confirmar', 'bg-amber-50 text-amber-700'],
+  confirmado: ['Confirmado', 'bg-emerald-50 text-emerald-700'],
+  rechazado: ['Rechazado', 'bg-red-50 text-red-700'],
 }
 
 // saldo = total − pagos confirmados.  porCobrar = lo que ni siquiera está registrado todavía
@@ -294,7 +295,7 @@ function PagosPedido({ supabase, p, esAdmin, onError, onCambio }) {
   return (
     <div className="rounded-xl border border-zinc-200 p-3">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium text-zinc-600">Pagos</p>
+        <p className="text-xs font-bold text-zinc-600">Pagos</p>
         <p className="text-xs text-zinc-600">
           Total {soles(r.total)} · Confirmado {soles(r.confirmado)}
           {r.porConfirmar > 0 ? ` · Por confirmar ${soles(r.porConfirmar)}` : ''} ·{' '}
@@ -331,13 +332,13 @@ function PagosPedido({ supabase, p, esAdmin, onError, onCambio }) {
       </ul>
 
       {!cerrado && !abierto && (
-        <button type="button" onClick={abrir} className="mt-2 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-900">
+        <button type="button" onClick={abrir} className="mt-2 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-800">
           + Registrar pago
         </button>
       )}
 
       {abierto && (
-        <form onSubmit={registrar} className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+        <form onSubmit={registrar} className="mt-3 space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Campo etiqueta="Monto (S/)"><input type="number" min="0.01" step="0.01" required className={IN} value={f.monto} onChange={set('monto')} /></Campo>
             <Campo etiqueta="Concepto">
@@ -368,8 +369,8 @@ function PagosPedido({ supabase, p, esAdmin, onError, onCambio }) {
             {' '}Si lo cobró el motorizado, queda por rendir hasta que entregue el dinero.
           </p>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setAbierto(false)} className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-bold text-zinc-700">Cancelar</button>
-            <button disabled={ocupado} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">Guardar pago</button>
+            <button type="button" onClick={() => setAbierto(false)} className="rounded-xl border border-zinc-200 bg-white px-4 py-2 text-sm font-bold text-zinc-700 hover:bg-zinc-100">Cancelar</button>
+            <button disabled={ocupado} className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">Guardar pago</button>
           </div>
         </form>
       )}
@@ -418,12 +419,12 @@ function PagosPendientes({ supabase, version, onError, onCambio }) {
   return (
     <details open className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
       <summary className="cursor-pointer text-sm font-bold text-amber-900">
-        <Wallet className="inline w-4 h-4 -mt-0.5 mr-1" />Pagos por confirmar ({pagos.length}) · {soles(totalPendiente)}
+        <Wallet className="w-4 h-4 inline -mt-0.5 mr-1.5" />Pagos por confirmar ({pagos.length}) · {soles(totalPendiente)}
       </summary>
 
       {aEmpresa.length > 0 && (
         <div className="mt-3">
-          <p className="mb-1 text-xs font-medium text-zinc-600">Por verificar (pagos a la empresa)</p>
+          <p className="mb-1 text-xs font-bold text-zinc-600">Por verificar (pagos a la empresa)</p>
           <ul className="space-y-1">
             {aEmpresa.map((x) => (
               <li key={x.id} className="flex flex-wrap items-center gap-2 text-sm">
@@ -548,9 +549,9 @@ function PedidoCard({ p, supabase, nombreProducto, nombreLocal, motorizados, esA
         {(() => {
           const r = resumenPagos(p)
           if (r.total <= 0 || p.estado === 'cancelado' || p.estado === 'devuelto') return null
-          if (r.saldo < 0.01) return <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-800"><Check className="inline w-3 h-3 -mt-0.5 mr-0.5" />Pagado</span>
-          if (r.porCobrar < 0.01) return <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800" title="Hay pagos registrados que falta confirmar">Por confirmar {soles(r.porConfirmar)}</span>
-          return <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-800">Saldo {soles(r.saldo)}</span>
+          if (r.saldo < 0.01) return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700"><Check className="w-3 h-3 inline -mt-0.5 mr-0.5" />Pagado</span>
+          if (r.porCobrar < 0.01) return <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700" title="Hay pagos registrados que falta confirmar">Por confirmar {soles(r.porConfirmar)}</span>
+          return <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700">Saldo {soles(r.saldo)}</span>
         })()}
         {sig && (
           <button type="button" disabled={ocupado} onClick={() => onEstado(p, sig[0])}
@@ -674,29 +675,110 @@ function PedidoCard({ p, supabase, nombreProducto, nombreLocal, motorizados, esA
 /* ---------------------------------------------------------------------- */
 /*  Formulario de pedido nuevo                                              */
 /* ---------------------------------------------------------------------- */
+const tipoDoc = (n) => (/^\d{8}$/.test(n) ? 'dni' : /^\d{11}$/.test(n) ? 'ruc' : null)
+
+// Arma el nombre completo (nombres + apellido paterno + materno) sin repetir apellidos,
+// sea cual sea la forma en que responda la función de consulta
+const nombreCompletoDe = (resp) => {
+  const d = { ...(resp.data && typeof resp.data === 'object' ? resp.data : {}), ...resp }
+  const completo = d.nombre_completo ?? d.nombreCompleto ?? d.full_name ?? d.razon_social ?? d.razonSocial
+  if (completo) return String(completo).replace(/\s+/g, ' ').trim()
+  let nombre = String(d.nombres ?? d.nombre ?? '').replace(/\s+/g, ' ').trim()
+  for (const ap of [d.apellido_paterno ?? d.apellidoPaterno ?? d.paterno, d.apellido_materno ?? d.apellidoMaterno ?? d.materno]) {
+    const a = String(ap ?? '').trim()
+    if (a && !nombre.toUpperCase().includes(a.toUpperCase())) nombre = `${nombre} ${a}`.trim()
+  }
+  return nombre
+}
+
+// Igual que el POS: primero busca en clientes registrados (trae nombre y teléfono);
+// si no está, consulta RENIEC/SUNAT con la función "consulta-documento" (trae el nombre completo)
+async function buscarPorDocumento(supabase, numero) {
+  const tipo = tipoDoc(numero)
+  if (!tipo) return { origen: 'invalido' }
+  const { data: reg } = await supabase.from('clientes').select('id, nombre, telefono, documento')
+    .eq('documento', numero).limit(1)
+  if (reg?.[0]) return { origen: 'registrado', ...reg[0] }
+  try {
+    const { data, error } = await supabase.functions.invoke('consulta-documento', { body: { tipo, numero } })
+    const nombre = !error && data?.ok ? nombreCompletoDe(data) : ''
+    if (nombre) return { origen: 'reniec', nombre }
+  } catch { /* se escribe a mano */ }
+  return { origen: 'noencontrado' }
+}
+
+const claseEstadoDoc = { buscando: 'text-zinc-500', ok: 'text-emerald-700', aviso: 'text-amber-700' }
+
 function FormPedido({ supabase, locales, productos, disponible, esAdmin, motorizados, onCancelar, onCreado, onError }) {
   const [f, setF] = useState({
-    cliente_id: null, cliente_nombre: '', cliente_telefono: '', canal: 'whatsapp', tipo_entrega: 'motorizado',
+    cliente_id: null, cliente_doc: '', mismo_receptor: true, cliente_nombre: '', cliente_telefono: '', canal: 'whatsapp', tipo_entrega: 'motorizado',
     local_origen_id: locales[0]?.id ?? '', destinatario: '', destinatario_doc: '', direccion: '', distrito: '',
     referencia: '', motorizado: '', agencia: 'Olva Courier', ciudad_destino: '', guia: '', codigo_agencia: '', costo_envio: '',
     envio_pagado_por: 'cliente', descuento: '', nota: '', lineas: [],
   })
   const [buscaProd, setBuscaProd] = useState('')
   const [sugClientes, setSugClientes] = useState([])
+  const [estadoDoc, setEstadoDoc] = useState(null)
+  const [estadoDocRecoge, setEstadoDocRecoge] = useState(null)
   const [ocupado, setOcupado] = useState(false)
   const set = (campo) => (e) => setF({ ...f, [campo]: e.target.value })
 
   // Sugerencias de clientes ya registrados
   useEffect(() => {
     const q = f.cliente_nombre.trim().replace(/[,()%*]/g, ' ')
-    if (f.cliente_id || q.length < 2) { setSugClientes([]); return }
+    if (f.cliente_id || q.length < 2 || tipoDoc(f.cliente_doc.trim())) { setSugClientes([]); return }
     const t = setTimeout(async () => {
-      const { data } = await supabase.from('clientes').select('id, nombre, telefono')
-        .or(`nombre.ilike.%${q}%,telefono.ilike.%${q}%`).limit(5)
+      const { data } = await supabase.from('clientes').select('id, nombre, telefono, documento')
+        .or(`nombre.ilike.%${q}%,telefono.ilike.%${q}%,documento.ilike.%${q}%`).limit(5)
       setSugClientes(data ?? [])
     }, 250)
     return () => clearTimeout(t)
   }, [f.cliente_nombre, f.cliente_id]) // eslint-disable-line
+
+  // Busca por DNI/RUC: se ejecuta sola al completar el documento y también con el botón o Enter
+  const reqCliente = useRef(0)
+  const buscarCliente = async () => {
+    const doc = f.cliente_doc.trim()
+    if (!tipoDoc(doc)) { setEstadoDoc({ tipo: 'aviso', texto: 'Escribe un DNI de 8 dígitos o un RUC de 11.' }); return }
+    const id = ++reqCliente.current
+    setEstadoDoc({ tipo: 'buscando', texto: 'Buscando…' })
+    const r = await buscarPorDocumento(supabase, doc)
+    if (id !== reqCliente.current) return
+    if (r.origen === 'registrado') {
+      setF((x) => ({ ...x, cliente_id: r.id, cliente_nombre: r.nombre, cliente_telefono: r.telefono || x.cliente_telefono }))
+      setEstadoDoc({ tipo: 'ok', texto: 'Cliente registrado.' })
+    } else if (r.origen === 'reniec') {
+      setF((x) => ({ ...x, cliente_nombre: r.nombre }))
+      setEstadoDoc({ tipo: 'ok', texto: `Datos obtenidos de ${doc.length === 8 ? 'RENIEC' : 'SUNAT'}.` })
+    } else {
+      setEstadoDoc({ tipo: 'aviso', texto: 'No se encontraron datos. Escribe el nombre a mano.' })
+    }
+  }
+  useEffect(() => {
+    if (!tipoDoc(f.cliente_doc.trim())) { reqCliente.current++; setEstadoDoc(null); return }
+    const t = setTimeout(buscarCliente, 300)
+    return () => clearTimeout(t)
+  }, [f.cliente_doc]) // eslint-disable-line
+
+  // Lo mismo para el DNI de quien recoge (solo si NO es el mismo cliente)
+  const reqRecoge = useRef(0)
+  const buscarRecoge = async () => {
+    const doc = f.destinatario_doc.trim()
+    if (!/^\d{8}$/.test(doc)) { setEstadoDocRecoge({ tipo: 'aviso', texto: 'Escribe un DNI de 8 dígitos.' }); return }
+    const id = ++reqRecoge.current
+    setEstadoDocRecoge({ tipo: 'buscando', texto: 'Buscando…' })
+    const r = await buscarPorDocumento(supabase, doc)
+    if (id !== reqRecoge.current) return
+    if (r.origen === 'registrado' || r.origen === 'reniec') {
+      setF((x) => ({ ...x, destinatario: r.nombre }))
+      setEstadoDocRecoge({ tipo: 'ok', texto: r.origen === 'registrado' ? 'Cliente registrado.' : 'Datos obtenidos de RENIEC.' })
+    } else setEstadoDocRecoge({ tipo: 'aviso', texto: 'No se encontraron datos. Escribe el nombre a mano.' })
+  }
+  useEffect(() => {
+    if (f.tipo_entrega !== 'provincia' || f.mismo_receptor || !/^\d{8}$/.test(f.destinatario_doc.trim())) { reqRecoge.current++; setEstadoDocRecoge(null); return }
+    const t = setTimeout(buscarRecoge, 300)
+    return () => clearTimeout(t)
+  }, [f.destinatario_doc, f.mismo_receptor, f.tipo_entrega]) // eslint-disable-line
 
   const sugProductos = useMemo(() => {
     if (!buscaProd.trim()) return []
@@ -718,8 +800,20 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
     e.preventDefault()
     if (!f.lineas.length) return onError('Agrega al menos un producto al pedido.')
     setOcupado(true)
-    const { lineas, ...datos } = f
+    const { lineas, cliente_doc, mismo_receptor, ...datos } = f
     if (datos.tipo_entrega === 'recojo') datos.costo_envio = 0
+    const doc = cliente_doc.trim()
+    if (datos.tipo_entrega === 'provincia' && mismo_receptor) {
+      datos.destinatario = datos.cliente_nombre.trim()
+      datos.destinatario_doc = /^\d{8}$/.test(doc) ? doc : ''
+    }
+    // Cliente nuevo con DNI/RUC: se registra para que la próxima vez salga completo (como en el POS)
+    if (!datos.cliente_id && tipoDoc(doc) && datos.cliente_nombre.trim()) {
+      const { data: nuevo } = await supabase.from('clientes')
+        .insert([{ nombre: datos.cliente_nombre.trim(), documento: doc, telefono: datos.cliente_telefono?.trim() || null }])
+        .select('id').single()
+      if (nuevo?.id) datos.cliente_id = nuevo.id
+    }
     const { data: pedidoId, error } = await supabase.rpc('crear_pedido', {
       p_datos: datos,
       p_items: lineas.map((l) => ({ producto_id: l.producto_id, cantidad: parseInt(l.cantidad, 10) })),
@@ -738,10 +832,22 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
   }
 
   return (
-    <form onSubmit={crear} className="mb-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+    <form onSubmit={crear} className="mb-4 space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
       <p className="text-sm font-bold text-zinc-800">Nuevo pedido</p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Campo etiqueta="DNI o RUC">
+          <div className="flex gap-2">
+            <input className={`${INBASE} min-w-0 flex-1`} inputMode="numeric" maxLength={11} placeholder="DNI (8) o RUC (11)" value={f.cliente_doc}
+              onChange={(e) => setF({ ...f, cliente_doc: e.target.value.replace(/\D/g, ''), cliente_id: null })}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); buscarCliente() } }} />
+            <button type="button" onClick={buscarCliente} disabled={estadoDoc?.tipo === 'buscando'} aria-label="Buscar por DNI o RUC"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-60">
+              <Search className="h-4 w-4" /><span className="hidden sm:inline">Buscar</span>
+            </button>
+          </div>
+          {estadoDoc && <p className={`mt-1 text-[11px] ${claseEstadoDoc[estadoDoc.tipo]}`}>{estadoDoc.texto}</p>}
+        </Campo>
         <Campo etiqueta="Cliente" className="relative">
           <input required className={IN} value={f.cliente_nombre}
             onChange={(e) => setF({ ...f, cliente_nombre: e.target.value, cliente_id: null })} />
@@ -749,8 +855,8 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
             <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-xl border bg-white shadow-lg">
               {sugClientes.map((c) => (
                 <li key={c.id}>
-                  <button type="button" className="flex w-full justify-between px-3 py-2 text-left text-sm font-normal hover:bg-emerald-50"
-                    onClick={() => setF({ ...f, cliente_id: c.id, cliente_nombre: c.nombre, cliente_telefono: c.telefono ?? f.cliente_telefono })}>
+                  <button type="button" className="flex w-full justify-between px-3 py-2 text-left text-sm font-normal hover:bg-zinc-50"
+                    onClick={() => setF({ ...f, cliente_id: c.id, cliente_doc: c.documento ?? f.cliente_doc, cliente_nombre: c.nombre, cliente_telefono: c.telefono ?? f.cliente_telefono })}>
                     <span>{c.nombre}</span><span className="text-xs text-zinc-400">{c.telefono}</span>
                   </button>
                 </li>
@@ -765,7 +871,7 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
             {Object.entries(CANALES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </Campo>
-        <Campo etiqueta="Sale de">
+        <Campo etiqueta="Sale de" className="sm:col-span-2">
           <select className={IN} value={f.local_origen_id} onChange={(e) => setF({ ...f, local_origen_id: e.target.value, lineas: [] })}>
             {locales.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
           </select>
@@ -800,8 +906,33 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
               <datalist id="lista-agencias-nuevo">{AGENCIAS.map((a) => <option key={a} value={a} />)}</datalist>
             </Campo>
             <Campo etiqueta="Ciudad de destino"><input required className={IN} value={f.ciudad_destino} onChange={set('ciudad_destino')} /></Campo>
-            <Campo etiqueta="Quien recoge (nombre)"><input className={IN} value={f.destinatario} onChange={set('destinatario')} /></Campo>
-            <Campo etiqueta="DNI de quien recoge"><input className={IN} inputMode="numeric" value={f.destinatario_doc} onChange={set('destinatario_doc')} /></Campo>
+            <label className="flex items-center gap-2 text-sm font-normal text-zinc-700 sm:col-span-2">
+              <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={f.mismo_receptor}
+                onChange={(e) => setF({ ...f, mismo_receptor: e.target.checked })} />
+              <span>
+                Quien recoge es el mismo cliente
+                {f.mismo_receptor && f.cliente_nombre && (
+                  <span className="text-xs text-zinc-500"> — {f.cliente_nombre}{/^\d{8}$/.test(f.cliente_doc.trim()) ? ` · DNI ${f.cliente_doc.trim()}` : ' · falta su DNI'}</span>
+                )}
+              </span>
+            </label>
+            {!f.mismo_receptor && (
+              <>
+                <Campo etiqueta="DNI de quien recoge">
+                  <div className="flex gap-2">
+                    <input className={`${INBASE} min-w-0 flex-1`} inputMode="numeric" maxLength={8} value={f.destinatario_doc}
+                      onChange={(e) => setF({ ...f, destinatario_doc: e.target.value.replace(/\D/g, '') })}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); buscarRecoge() } }} />
+                    <button type="button" onClick={buscarRecoge} disabled={estadoDocRecoge?.tipo === 'buscando'} aria-label="Buscar DNI de quien recoge"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-60">
+                      <Search className="h-4 w-4" /><span className="hidden sm:inline">Buscar</span>
+                    </button>
+                  </div>
+                  {estadoDocRecoge && <p className={`mt-1 text-[11px] ${claseEstadoDoc[estadoDocRecoge.tipo]}`}>{estadoDocRecoge.texto}</p>}
+                </Campo>
+                <Campo etiqueta="Quien recoge (nombre)"><input className={IN} value={f.destinatario} onChange={set('destinatario')} /></Campo>
+              </>
+            )}
             <Campo etiqueta="N.º de orden (si ya lo tienes)"><input className={IN} value={f.guia} onChange={set('guia')} /></Campo>
             <Campo etiqueta="Código de orden (si ya lo tienes)"><input className={IN} value={f.codigo_agencia} onChange={set('codigo_agencia')} /></Campo>
           </>
@@ -825,7 +956,7 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
           <ul className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border bg-white shadow-lg">
             {sugProductos.map((p) => (
               <li key={p.id}>
-                <button type="button" className="flex w-full justify-between px-3 py-2 text-left text-sm hover:bg-emerald-50"
+                <button type="button" className="flex w-full justify-between px-3 py-2 text-left text-sm hover:bg-zinc-50"
                   onClick={() => { setF({ ...f, lineas: [...f.lineas, { producto_id: p.id, cantidad: 1 }] }); setBuscaProd('') }}>
                   <span>{p.nombre} <span className="text-xs text-zinc-400">{p.marca}</span></span>
                   <span className="text-xs text-zinc-500">{soles(p.precio)} · disp. {disponible(p.id, f.local_origen_id)}</span>
@@ -842,7 +973,7 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
           <thead className="text-left text-xs text-zinc-500">
             <tr><th className="py-1">Producto</th><th className="py-1 text-right">Precio</th><th className="py-1 text-right">Cantidad</th><th /></tr>
           </thead>
-          <tbody className="divide-y divide-emerald-100">
+          <tbody className="divide-y divide-zinc-100">
             {f.lineas.map((l) => (
               <tr key={l.producto_id}>
                 <td className="py-1 text-zinc-800">{porId[l.producto_id]?.nombre}</td>
@@ -876,7 +1007,7 @@ function FormPedido({ supabase, locales, productos, disponible, esAdmin, motoriz
 
       <div className="flex gap-2">
         <button type="button" onClick={onCancelar} className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-bold text-zinc-700">Cancelar</button>
-        <button disabled={ocupado} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+        <button disabled={ocupado} className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
           Crear pedido
         </button>
       </div>
@@ -994,10 +1125,28 @@ p{margin:4px 0} ul{margin:8px 0;padding-left:20px} .t{border-top:2px dashed #999
     w.document.close(); w.focus(); w.print()
   }
 
-  const cuerpo = (
-    <>
+  const cabecera = (
+    <div className="p-6 border-b border-zinc-200 flex justify-between items-center bg-zinc-50">
+      <div>
+        <h2 className="text-xl font-bold text-zinc-800"><Truck className="w-4 h-4 inline -mt-0.5 mr-1.5 text-zinc-500" />Despachos y pedidos</h2>
+        <p className="text-xs text-zinc-500 mt-1">Entregas por motorizado, envíos a provincia y recojos.</p>
+      </div>
+      {enPagina
+        ? <button type="button" onClick={onCerrar} className="text-zinc-500 hover:text-zinc-800 font-medium text-sm">← Volver</button>
+        : <button type="button" onClick={onCerrar} aria-label="Cerrar" className="text-zinc-400 hover:text-zinc-700"><X className="w-5 h-5" /></button>}
+    </div>
+  )
+
+  return (
+    <div className={enPagina ? '' : 'fixed inset-0 z-[55] flex items-center justify-center bg-black/50 p-4'}>
+      <div className={enPagina
+        ? 'bg-white rounded-xl shadow-sm border border-zinc-200 overflow-hidden'
+        : 'max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-zinc-200 bg-white shadow-xl'}>
+        {cabecera}
+        <div className="p-6">
+
         {mensaje && (
-          <p className={`mb-3 rounded-lg p-2 text-sm ${mensaje.tipo === 'ok' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{mensaje.texto}</p>
+          <p className={`mb-3 rounded-lg p-2 text-sm ${mensaje.tipo === 'ok' ? 'border border-emerald-200 bg-emerald-50 text-emerald-800' : 'border border-red-200 bg-red-50 text-red-700'}`}>{mensaje.texto}</p>
         )}
 
         {esAdmin && (
@@ -1020,19 +1169,19 @@ p{margin:4px 0} ul{margin:8px 0;padding-left:20px} .t{border-top:2px dashed #999
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {Object.keys(VISTAS).map((v) => (
             <button key={v} type="button" onClick={() => setVista(v)}
-              className={`rounded-xl px-3 py-1.5 text-sm font-bold ${vista === v ? 'bg-emerald-600 text-white' : 'bg-zinc-100 text-zinc-600'}`}>
+              className={`rounded-xl px-3 py-1.5 text-sm font-bold ${vista === v ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'}`}>
               {NOMBRE_VISTA[v]}
             </button>
           ))}
           <button type="button" onClick={() => { setMensaje(null); setNuevo(true) }}
-            className="ml-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-sm font-bold text-white hover:bg-emerald-700">
-            <Plus className="inline w-4 h-4 -mt-0.5 mr-1" />Nuevo pedido
+            className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-sm font-bold text-white shadow-md hover:bg-emerald-700 transition">
+            <Plus className="w-4 h-4" />Nuevo pedido
           </button>
         </div>
 
         <div className="mb-3 flex flex-wrap gap-2">
-          <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por cliente, teléfono, N.º, guía…" className={`${IN} flex-1`} />
-          <select value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value)} className={`${IN} w-auto`}>
+          <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por cliente, teléfono, N.º, guía…" className={`${INBASE} flex-1`} />
+          <select value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value)} className={`${INBASE} font-medium text-zinc-700`}>
             <option value="todos">Todos los tipos</option>
             {Object.entries(TIPOS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
@@ -1051,34 +1200,7 @@ p{margin:4px 0} ul{margin:8px 0;padding-left:20px} .t{border-top:2px dashed #999
           <p className="rounded-xl border border-dashed p-4 text-center text-sm text-zinc-400">No hay pedidos en esta vista.</p>
         )}
         {pedidos.length >= 150 && <p className="mt-2 text-xs text-zinc-400">Mostrando los 150 más recientes. Usa el buscador para acotar.</p>}
-    </>
-  )
-
-  // Como página del panel de admin (misma cubierta que Inventario)
-  if (enPagina) {
-    return (
-      <div className="bg-white rounded-xl shadow-sm border border-zinc-200 overflow-hidden">
-        <div className="p-6 border-b border-zinc-200 bg-zinc-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold text-zinc-800">Despachos y pedidos</h2>
-            <p className="text-xs text-zinc-500 mt-0.5">Motorizado, provincia y recojo: estado, pagos y guías</p>
-          </div>
-          <button type="button" onClick={onCerrar} className="text-zinc-500 hover:text-zinc-800 font-medium text-sm">← Volver</button>
         </div>
-        <div className="p-6">{cuerpo}</div>
-      </div>
-    )
-  }
-
-  // Como ventana (cajero)
-  return (
-    <div className="fixed inset-0 z-[55] flex items-center justify-center bg-zinc-900/40 backdrop-blur-[2px] p-4">
-      <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-emerald-200 bg-white p-6 shadow-xl">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="flex items-center gap-2 text-lg font-bold text-zinc-800"><Truck className="w-5 h-5 text-zinc-500" />Despachos y pedidos</h3>
-          <button type="button" onClick={onCerrar} className="text-zinc-400 hover:text-zinc-700"><X className="w-5 h-5" /></button>
-        </div>
-        {cuerpo}
       </div>
     </div>
   )

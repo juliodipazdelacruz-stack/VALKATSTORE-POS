@@ -12,6 +12,7 @@ import StockLocales from '../features/inventario//components/StockLocales'
 import TrasladosPorRecibir from '../features/inventario/components/TrasladosPorRecibir'
 import Despachos from '../features/inventario/components/Despachos'
 import IngresosStock from '../features/inventario/components/IngresosStock'
+import CajaFuerte from '../features/caja/components/CajaFuerte'
 import AsistenciaAdmin from '../features/asistencia/componets/AsistenciaAdmin'
 import AsistenciaMarcador from '../features/asistencia/componets/AsistenciaMarcador'
 import '../styles/dark.css'
@@ -153,18 +154,21 @@ const efectivoDeVentas = (filas) => (filas || []).reduce((acc, v) => acc + (
     : (v.medio_pago === 'Efectivo' ? Number(v.total) : 0)
 ), 0)
 
-// Efectivo disponible en un turno: sencillo + ventas en efectivo - retiros.
+// Efectivo disponible en un turno: sencillo + ventas en efectivo + cobros - retiros.
 // "cliente" permite consultar con la sesión del admin (supabaseAuth) o la actual (supabase).
 const calcularCajaTurno = async (cliente, turno) => {
-  const [ventasRes, retirosRes] = await Promise.all([
+  const [ventasRes, retirosRes, cobrosRes] = await Promise.all([
     cliente.from('ventas').select('total, medio_pago, monto_efectivo').eq('caja_turno_id', turno.id),
-    cliente.from('retiros_caja').select('monto').eq('caja_turno_id', turno.id)
+    cliente.from('retiros_caja').select('monto').eq('caja_turno_id', turno.id),
+    // cobros en efectivo de pedidos que entraron a esta caja (si falla, se asume 0)
+    cliente.from('pedido_pagos').select('monto').eq('caja_turno_id', turno.id).eq('medio', 'efectivo').neq('estado', 'rechazado')
   ])
   if (ventasRes.error) throw ventasRes.error
   if (retirosRes.error) throw retirosRes.error
   const ventasEfectivo = efectivoDeVentas(ventasRes.data)
   const retiros = (retirosRes.data || []).reduce((acc, r) => acc + Number(r.monto), 0)
-  return { ventasEfectivo, retiros, disponible: Number(turno.monto_apertura) + ventasEfectivo - retiros }
+  const cobros = cobrosRes.error ? 0 : (cobrosRes.data || []).reduce((acc, r) => acc + Number(r.monto), 0)
+  return { ventasEfectivo, cobros, retiros, disponible: Number(turno.monto_apertura) + ventasEfectivo + cobros - retiros }
 }
 
 // Emojis solo para las categorías de siempre; las nuevas salen con 📁
@@ -300,7 +304,6 @@ function App() {
   const [mostrarIngresos, setMostrarIngresos] = useState(false)
   const [mostrarMarcador, setMostrarMarcador] = useState(false)
 
-
   // Estados para Modal de Crear / Editar Producto (Admin)
   const [mostrarModalProductoAdmin, setMostrarModalProductoAdmin] = useState(false)
   const [modoEdicion, setModoEdicion] = useState(false)
@@ -339,9 +342,27 @@ function App() {
   const [consultandoDocumento, setConsultandoDocumento] = useState(false)
   const [datosConsultados, setDatosConsultados] = useState(false)
 
-  // Notificaciones y resumen de cierre
+  // Notificaciones, resumen de cierre y Caja Fuerte
   const [toast, setToast] = useState(null)
   const [resumenCierre, setResumenCierre] = useState(null)
+  const [saldoCajaFuerte, setSaldoCajaFuerte] = useState(null) // lo que el sistema espera encontrar al abrir
+  const [notaApertura, setNotaApertura] = useState('')
+  const [cobrosTurnoDetalle, setCobrosTurnoDetalle] = useState(0)
+
+  // Al abrir turno: se consulta cuánto debería haber en la caja fuerte (último cierre ± movimientos)
+  useEffect(() => {
+    if (!session || turnoAbierto) return
+    let vigente = true
+    supabase.rpc('saldo_caja_fuerte').then(({ data, error }) => {
+      if (!vigente) return
+      if (error || data === null || data === undefined) { setSaldoCajaFuerte(null); return }
+      const saldo = Number(data)
+      setSaldoCajaFuerte(saldo)
+      setMontoApertura((m) => (m === '' ? saldo.toFixed(2) : m))
+    })
+    return () => { vigente = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, turnoAbierto])
 
   // Cierra el toast solo a los 4.5 segundos
   useEffect(() => {
@@ -664,6 +685,7 @@ function App() {
     setTurnoDetalle(turno)
     setVentasTurnoDetalle([])
     setRetirosTurnoDetalle([])
+    setCobrosTurnoDetalle(0)
     setCargandoDetalle(true)
 
     const { data, error } = await supabase
@@ -692,6 +714,11 @@ function App() {
     } else {
       setRetirosTurnoDetalle(retiros || [])
     }
+    // Cobros en efectivo de pedidos que entraron a esta caja
+    const { data: cobros } = await supabase
+      .from('pedido_pagos').select('monto')
+      .eq('caja_turno_id', turno.id).eq('medio', 'efectivo').neq('estado', 'rechazado')
+    setCobrosTurnoDetalle((cobros || []).reduce((acc, x) => acc + Number(x.monto), 0))
     setCargandoDetalle(false)
   }
 
@@ -906,7 +933,8 @@ function App() {
       .insert([{
         monto_apertura: parseFloat(montoApertura),
         usuario_id: session.user.id,
-        estado: 'Abierta'
+        estado: 'Abierta',
+        ...(notaApertura.trim() ? { nota_apertura: notaApertura.trim() } : {})
       }])
       .select()
       .single()
@@ -915,8 +943,9 @@ function App() {
       notificar('Error al abrir la caja: ' + error.message)
     } else {
       setTurnoAbierto(data)
+      setNotaApertura('')
       cargarProductos()
-        cargarClientes()
+      cargarClientes()
     }
     setCargando(false)
   }
@@ -1093,6 +1122,7 @@ function App() {
   const modulosAdmin = [
     { vista: 'dashboard', icono: LayoutDashboard, titulo: 'Resumen', ir: () => setVistaAdmin('dashboard') },
     { vista: 'cuadre', icono: Wallet, titulo: 'Cuadre de caja', ir: () => { setVistaAdmin('cuadre'); cargarTurnosAdmin() } },
+    { vista: 'cajafuerte', icono: Lock, titulo: 'Caja fuerte', ir: () => setVistaAdmin('cajafuerte') },
     { vista: 'reportes', icono: BarChart3, titulo: 'Reportes y analítica', ir: () => { setVistaAdmin('reportes'); cargarProductos(); cargarReporteVentas(rangoReporte) } },
     { vista: 'productos', icono: Package, titulo: 'Inventario', ir: () => { setVistaAdmin('productos'); cargarProductos() } },
     { vista: 'usuarios', icono: Users, titulo: 'Usuarios', ir: () => { setVistaAdmin('usuarios'); cargarUsuarios() } },
@@ -1242,62 +1272,25 @@ function App() {
     }
 
     try {
-      // 1. Obtener todas las ventas hechas en este turno abierto
-      const { data: ventasTurno, error: ventasError } = await supabase
-        .from('ventas')
-        .select('total, medio_pago, monto_efectivo')
-        .eq('caja_turno_id', turnoAbierto.id)
-
-      if (ventasError) throw ventasError
-
-      // Retiros autorizados durante el turno (salieron de la caja física)
-      const { data: retirosTurno, error: retirosError } = await supabase
-        .from('retiros_caja')
-        .select('monto')
-        .eq('caja_turno_id', turnoAbierto.id)
-      if (retirosError) throw retirosError
-      const totalRetiros = (retirosTurno || []).reduce((acc, r) => acc + Number(r.monto), 0)
-
-      // 2. Esperado en caja = sencillo inicial + ventas en efectivo - retiros
-      const filasVentas = ventasTurno || []
-      const totalVentas = filasVentas.reduce((acc, v) => acc + Number(v.total), 0)
-      // Solo el efectivo entra al cuadre; Yape/Plin y POS no están en la caja física.
-      // Ventas antiguas sin monto_efectivo: se cuentan solo si fueron 100% en efectivo.
-      const ventasEfectivo = filasVentas.reduce((acc, v) => acc + (
-        v.monto_efectivo != null
-          ? Number(v.monto_efectivo)
-          : (v.medio_pago === 'Efectivo' ? Number(v.total) : 0)
-      ), 0)
-      const ventasDigitales = totalVentas - ventasEfectivo
-      const montoEsperado = Number(turnoAbierto.monto_apertura) + ventasEfectivo - totalRetiros
-      const efectivoReal = parseFloat(efectivoRealCaja)
-      const diferenciaCalculada = efectivoReal - montoEsperado
-
-      // 3. Actualizar el turno de caja con los montos calculados
-      const { error: dbError } = await supabase
-        .from('caja_turnos')
-        .update({ 
-          estado: 'Cerrada', 
-          monto_cierre_esperado: montoEsperado,
-          monto_cierre_real: efectivoReal,
-          diferencia: diferenciaCalculada,
-          fecha_cierre: new Date() 
-        })
-        .eq('id', turnoAbierto.id)
-
+      // El cierre se calcula y se guarda en el SERVIDOR: el navegador ya no decide cuánto se esperaba.
+      const { data: cierre, error: dbError } = await supabase.rpc('cerrar_turno_caja', {
+        p_turno: turnoAbierto.id,
+        p_efectivo_real: parseFloat(efectivoRealCaja)
+      })
       if (dbError) throw dbError
 
       // Resumen para el modal; el turno se limpia recién al pulsar "Finalizar"
       setResumenCierre({
-        apertura: Number(turnoAbierto.monto_apertura),
-        cantidadVentas: filasVentas.length,
-        totalVentas,
-        ventasEfectivo,
-        ventasDigitales,
-        retiros: totalRetiros,
-        esperado: montoEsperado,
-        real: efectivoReal,
-        diferencia: diferenciaCalculada
+        apertura: Number(cierre.apertura),
+        cantidadVentas: Number(cierre.cantidad_ventas),
+        totalVentas: Number(cierre.total_ventas),
+        ventasEfectivo: Number(cierre.ventas_efectivo),
+        ventasDigitales: Number(cierre.total_ventas) - Number(cierre.ventas_efectivo),
+        cobrosPedidos: Number(cierre.cobros_pedidos),
+        retiros: Number(cierre.retiros),
+        esperado: Number(cierre.esperado),
+        real: Number(cierre.real),
+        diferencia: Number(cierre.diferencia)
       })
 
       setCarrito([])
@@ -1376,6 +1369,7 @@ function App() {
                 <div className="divide-y divide-zinc-100">
                   {fila('Sencillo inicial', resumenCierre.apertura)}
                   {fila('Ventas en efectivo', resumenCierre.ventasEfectivo)}
+                  {resumenCierre.cobrosPedidos > 0 && fila('Cobros de pedidos en efectivo', resumenCierre.cobrosPedidos)}
                   {resumenCierre.retiros > 0 && fila('Retiros de caja (-)', resumenCierre.retiros)}
                   {fila('Monto esperado', resumenCierre.esperado, true)}
                   {fila('Efectivo contado', resumenCierre.real, true)}
@@ -1496,7 +1490,7 @@ function App() {
       </div>
     )
   }
-  // --- KIOSKO ---
+
   // --- VISTA DE MODO KIOSKO (SOLO MARCADOR DE ASISTENCIA) ---
   if (rol === 'kiosko') {
     return (
@@ -1510,6 +1504,7 @@ function App() {
       </>
     )
   }
+
   // --- VISTA DE ADMINISTRADOR ---
   if (rol === 'admin') {
     return (
@@ -1669,6 +1664,14 @@ function App() {
           <AdminWeb onVolver={() => setVistaAdmin('dashboard')} notificar={notificar} />
         )}
 
+        {vistaAdmin === 'cajafuerte' && (
+          <CajaFuerte
+            enPagina
+            supabase={supabase}
+            onCerrar={() => setVistaAdmin('dashboard')}
+          />
+        )}
+
         {vistaAdmin === 'despachos' && (
           <Despachos
             enPagina
@@ -1679,12 +1682,15 @@ function App() {
             onCambio={cargarProductos}
           />
         )}
+
         {vistaAdmin === 'asistencia' && (
           <AsistenciaAdmin notificar={notificar} onAbrirMarcador={() => setMostrarMarcador(true)} />
         )}
+
         {mostrarMarcador && (
           <AsistenciaMarcador adminEmail={session?.user?.email} supabaseAuth={supabaseAuth} onSalir={() => setMostrarMarcador(false)} />
-)}
+        )}
+
         {vistaAdmin === 'cuentas' && (
           <AdminCuentas onVolver={() => setVistaAdmin('dashboard')} notificar={notificar} />
         )}
@@ -1851,8 +1857,9 @@ function App() {
 
                     <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
                       <div><span className="block text-[11px] text-zinc-500">Sencillo inicial</span><b>{soles(turnoDetalle.monto_apertura)}</b></div>
+                      <div><span className="block text-[11px] text-zinc-500">Cobros de pedidos</span><b>{soles(cobrosTurnoDetalle)}</b></div>
                       <div><span className="block text-[11px] text-zinc-500">Retiros</span><b className={totalRetirosDetalle > 0 ? 'text-indigo-700' : ''}>{totalRetirosDetalle > 0 ? '-' : ''}{soles(totalRetirosDetalle)}</b></div>
-                      <div><span className="block text-[11px] text-zinc-500">Esperado en caja</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_esperado) : soles(Number(turnoDetalle.monto_apertura) + r.efectivo - totalRetirosDetalle) + ' (parcial)'}</b></div>
+                      <div><span className="block text-[11px] text-zinc-500">Esperado en caja</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_esperado) : soles(Number(turnoDetalle.monto_apertura) + r.efectivo + cobrosTurnoDetalle - totalRetirosDetalle) + ' (parcial)'}</b></div>
                       <div><span className="block text-[11px] text-zinc-500">Efectivo contado</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_real) : 'En caja'}</b></div>
                       <div>
                         <span className="block text-[11px] text-zinc-500">Diferencia</span>
@@ -2400,6 +2407,11 @@ function App() {
                     ))}
                   </select>
                 </div>
+                <div className="md:col-span-2 -mt-2 text-right">
+                  <button type="button" onClick={() => setMostrarGestorListas(true)} className="text-xs font-bold text-emerald-700 hover:underline">
+                    ¿Falta una marca o categoría? Gestionar listas
+                  </button>
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-zinc-600 mb-1.5">Precio de Venta (S/)</label>
                   <input type="number" step="0.10" required placeholder="0.00" value={prodPrecio} onChange={(e) => setProdPrecio(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm" />
@@ -2408,6 +2420,9 @@ function App() {
                   <label className="block text-xs font-medium text-zinc-600 mb-1.5">Stock en tienda</label>
                   <div className="w-full px-3 py-2 border rounded-xl text-sm bg-zinc-50 text-zinc-700">
                     <b>{modoEdicion ? (prodStock === '' ? 0 : prodStock) : 0}</b>
+                    <span className="block text-[11px] text-zinc-400">
+                      No se edita aquí. La mercadería entra con un Ingreso; también hay Traslados y Ajustes.
+                    </span>
                   </div>
                 </div>
                 <div className="md:col-span-2">
@@ -2494,10 +2509,10 @@ function App() {
           <div className="max-w-sm mx-auto bg-white p-6 rounded-xl border border-zinc-200 shadow-sm mt-16">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 text-zinc-700"><Wallet className="w-5 h-5" /></div>
             <h2 className="mt-4 text-base font-semibold text-zinc-900">Apertura de turno</h2>
-            <p className="text-xs text-zinc-500 mt-1 mb-5">Ingresa el monto de sencillo con el que inicias el día.</p>
+            <p className="text-xs text-zinc-500 mt-1 mb-5">{saldoCajaFuerte !== null ? 'Cuenta el efectivo de la caja fuerte. Debe coincidir con lo que quedó al cerrar.' : 'Ingresa el monto de sencillo con el que inicias el día.'}</p>
             <form onSubmit={abrirCajaTurno} className="flex flex-col gap-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 mb-1.5">Monto inicial (sencillo)</label>
+                <label className="block text-xs font-medium text-zinc-600 mb-1.5">{saldoCajaFuerte !== null ? 'Efectivo contado en la caja fuerte' : 'Monto inicial (sencillo)'}</label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 text-sm font-medium">S/</span>
                   <input
@@ -2508,6 +2523,22 @@ function App() {
                   />
                 </div>
               </div>
+              {saldoCajaFuerte !== null && (() => {
+                const contado = parseFloat(montoApertura)
+                const dif = Number.isNaN(contado) ? 0 : contado - saldoCajaFuerte
+                const hayDif = Math.abs(dif) > 0.004
+                return (
+                  <>
+                    <p className="text-xs text-zinc-500">Según el sistema, la caja fuerte debe tener <b className="text-zinc-800">S/ {saldoCajaFuerte.toFixed(2)}</b> (último cierre y movimientos).</p>
+                    {hayDif && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                        <p className="text-xs font-medium text-amber-800">Diferencia de {dif > 0 ? '+' : '−'}S/ {Math.abs(dif).toFixed(2)} con lo esperado. Indica el motivo: quedará registrado.</p>
+                        <textarea required rows={2} value={notaApertura} onChange={(e) => setNotaApertura(e.target.value)} className="mt-2 w-full px-3 py-2 border rounded-lg text-sm" placeholder="Ej. retiro no registrado, error de conteo…" />
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
               <button type="submit" disabled={cargando} className="w-full bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-400 text-white font-medium py-2.5 px-4 rounded-lg transition text-sm">
                 {cargando ? 'Abriendo caja...' : 'Abrir caja y empezar a vender'}
               </button>

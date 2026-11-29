@@ -1,200 +1,34 @@
 import { useState, useEffect, useRef } from 'react'
-import { createClient } from '@supabase/supabase-js'
-import { LogOut, Lock, LayoutDashboard, Wallet, BarChart3, Package, Users, Globe, Briefcase, Search, X, ShoppingCart, UserRound, ArrowDownToLine, Plus, CheckCircle2, XCircle, AlertTriangle, PartyPopper, SearchCheck, Coins, LockKeyhole, Sun, Moon, ReceiptText, TrendingUp, Flame, Snowflake, Settings2, Pencil, Eye, CreditCard, Calculator, ShieldCheck, Landmark, Truck, Clock, PackagePlus } from 'lucide-react'
+import { LogOut, Lock, LayoutDashboard, Wallet, BarChart3, Package, Users, Globe, Briefcase, Search, X, ShoppingCart, UserRound, ArrowDownToLine, Plus, CheckCircle2, XCircle, AlertTriangle, PartyPopper, SearchCheck, Coins, LockKeyhole, Sun, Moon, ReceiptText, TrendingUp, Flame, Snowflake, Settings2, Pencil, Eye, CreditCard, Calculator, ShieldCheck, Landmark, Truck, Clock, PackagePlus, ChevronRight, ChevronLeft, SlidersHorizontal } from 'lucide-react'
 import { supabase } from "@/services/supabase";
+import { supabaseAuth, crearClienteTemporal, verificarPassword } from '@/services/supabaseAuth'
+import { soles, fechaLocal } from '@/shared/lib/formatters'
+import { claseInputModal, claseSelectFiltro, claseCampo } from '@/shared/ui/estilos'
+import { etiquetaPago, resumirVentasTurno } from '@/features/caja/utils/resumenesCaja'
+import { calcularCajaTurno } from '@/features/caja/services/cajaService'
+import { RANGOS_REPORTE, inicioRango, resumirTopProductos } from '@/features/reportes/utils/reportes'
+import { buscarProductos } from '@/features/productos/utils/busquedaProductos'
 import SpecsEditor, { cargarFicha, guardarFicha } from '../features/productos/components/SpecsEditor'
 import EscanerCodigo from '../features/productos/components/EscanerCodigo'
 import SelectorImagen, { subirImagen } from '../features/productos/components/SelectorImagen'
 import AdminWeb from '../features/admin/components/AdminWeb'
 import AdminCuentas from '../features/admin/components/AdminCuentas'
 import GestorListas from '../features/productos/components/GestorListas'
-import StockLocales from '../features/inventario//components/StockLocales'
+import StockLocales from '../features/inventario/components/StockLocales'
 import TrasladosPorRecibir from '../features/inventario/components/TrasladosPorRecibir'
 import Despachos from '../features/inventario/components/Despachos'
 import IngresosStock from '../features/inventario/components/IngresosStock'
-import AsistenciaAdmin from '../features/asistencia/componets/AsistenciaAdmin'
-import AsistenciaMarcador from '../features/asistencia/componets/AsistenciaMarcador'
+import CajaFuerteView from '@/features/cajafuerte/components/CajaFuerteView'
+import AsistenciaAdmin from '../features/asistencia/components/AsistenciaAdmin'
+import AsistenciaMarcador from '../features/asistencia/components/AsistenciaMarcador'
 import '../styles/dark.css'
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-
-// Cliente aparte y sin persistencia: sirve para validar contraseñas (admin / cajero)
-// sin tocar la sesión activa del cajero.
-const supabaseAuth = createClient(supabaseUrl, supabaseAnonKey, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-    storageKey: 'valkat-auth-verificacion'
-  }
-})
-
-const soles = (n) => 'S/ ' + Number(n || 0).toFixed(2)
-
-// Las columnas "timestamp without time zone" guardan hora UTC sin zona; se interpretan como UTC
-const fechaLocal = (f) => {
-  if (!f) return null
-  return new Date(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(f) ? f : f + 'Z')
-}
-
-const etiquetaPago = (v) => {
-  if (v.medio_pago === 'Mixto' && v.monto_efectivo != null) {
-    return `Mixto (Efec. ${soles(v.monto_efectivo)} + Yape ${soles(Number(v.total) - Number(v.monto_efectivo))})`
-  }
-  return v.medio_pago
-}
-
-// Totales por medio de pago, descuentos y ranking de productos de un turno
-const resumirVentasTurno = (ventas) => {
-  const r = { cantidad: ventas.length, total: 0, efectivo: 0, yape: 0, tarjeta: 0, mixtoSinDesglose: 0, descuento: 0, productos: [] }
-  const porProducto = {}
-
-  ventas.forEach(v => {
-    const total = Number(v.total)
-    const tieneEfectivo = v.monto_efectivo !== null && v.monto_efectivo !== undefined
-    r.total += total
-
-    if (v.medio_pago === 'Efectivo') {
-      r.efectivo += tieneEfectivo ? Number(v.monto_efectivo) : total
-    } else if (v.medio_pago === 'Yape / Plin') {
-      r.yape += total
-    } else if (v.medio_pago === 'Tarjeta POS') {
-      r.tarjeta += total
-    } else if (v.medio_pago === 'Mixto') {
-      if (tieneEfectivo) {
-        r.efectivo += Number(v.monto_efectivo)
-        r.yape += total - Number(v.monto_efectivo)
-      } else {
-        r.mixtoSinDesglose += total
-      }
-    }
-
-    const detalle = v.detalle_ventas || []
-    const bruto = detalle.reduce((a, d) => a + Number(d.subtotal), 0)
-    r.descuento += Math.max(0, bruto - total)
-
-    detalle.forEach(d => {
-      const nombre = d.productos?.nombre || 'Producto eliminado'
-      const marca = d.productos?.marca || ''
-      const clave = nombre + '|' + marca
-      if (!porProducto[clave]) porProducto[clave] = { nombre, marca, cantidad: 0, importe: 0 }
-      porProducto[clave].cantidad += Number(d.cantidad)
-      porProducto[clave].importe += Number(d.subtotal)
-    })
-  })
-
-  r.productos = Object.values(porProducto).sort((a, b) => b.cantidad - a.cantidad)
-  return r
-}
-
-const RANGOS_REPORTE = [
-  { id: 'hoy', etiqueta: 'Hoy', dias: 0 },
-  { id: '7', etiqueta: 'Últimos 7 días', dias: 6 },
-  { id: '30', etiqueta: 'Últimos 30 días', dias: 29 },
-  { id: 'todo', etiqueta: 'Todo el historial', dias: null }
+// Roles que se pueden asignar a un empleado
+const ROLES_USUARIO = [
+  { valor: 'cajero', etiqueta: 'Cajero' },
+  { valor: 'admin', etiqueta: 'Administrador' },
+  { valor: 'kiosko', etiqueta: 'Marcador / Kiosko' }
 ]
-
-// Fecha de inicio del rango en el mismo formato de la BD (UTC sin zona)
-const inicioRango = (dias) => {
-  if (dias === null) return null
-  const d = new Date()
-  d.setHours(0, 0, 0, 0)
-  d.setDate(d.getDate() - dias)
-  return d.toISOString().slice(0, 19)
-}
-
-// Ranking de productos y categorías a partir de filas de detalle_ventas
-const resumirTopProductos = (filas) => {
-  const porProducto = {}
-  const porCategoria = {}
-  const idsVendidos = new Set()
-  let totalUnidades = 0
-  let totalImporte = 0
-
-  filas.forEach(d => {
-    if (d.productos?.id) idsVendidos.add(d.productos.id)
-    const nombre = d.productos?.nombre || 'Producto eliminado'
-    const marca = d.productos?.marca || ''
-    const tipo = d.productos?.tipo || 'Sin categoría'
-    const cantidad = Number(d.cantidad)
-    const importe = Number(d.subtotal)
-    const clave = nombre + '|' + marca
-
-    if (!porProducto[clave]) porProducto[clave] = { nombre, marca, tipo, cantidad: 0, importe: 0 }
-    porProducto[clave].cantidad += cantidad
-    porProducto[clave].importe += importe
-
-    if (!porCategoria[tipo]) porCategoria[tipo] = { tipo, cantidad: 0, importe: 0 }
-    porCategoria[tipo].cantidad += cantidad
-    porCategoria[tipo].importe += importe
-
-    totalUnidades += cantidad
-    totalImporte += importe
-  })
-
-  return {
-    productos: Object.values(porProducto).sort((a, b) => b.cantidad - a.cantidad || b.importe - a.importe),
-    categorias: Object.values(porCategoria).sort((a, b) => b.cantidad - a.cantidad),
-    totalUnidades,
-    totalImporte,
-    idsVendidos
-  }
-}
-
-const claseInputModal = 'w-full px-3.5 py-2.5 bg-white border border-zinc-200 rounded-lg text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-const claseSelectFiltro = 'px-3 py-2 border border-zinc-200 rounded-lg text-sm bg-white text-zinc-700 font-medium focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-const claseCampo = 'w-full px-3.5 py-2.5 bg-white border border-zinc-200 rounded-lg text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-
-// Efectivo que realmente entró a la caja física con estas ventas
-const efectivoDeVentas = (filas) => (filas || []).reduce((acc, v) => acc + (
-  v.monto_efectivo != null
-    ? Number(v.monto_efectivo)
-    : (v.medio_pago === 'Efectivo' ? Number(v.total) : 0)
-), 0)
-
-// Efectivo disponible en un turno: sencillo + ventas en efectivo - retiros.
-// "cliente" permite consultar con la sesión del admin (supabaseAuth) o la actual (supabase).
-const calcularCajaTurno = async (cliente, turno) => {
-  const [ventasRes, retirosRes] = await Promise.all([
-    cliente.from('ventas').select('total, medio_pago, monto_efectivo').eq('caja_turno_id', turno.id),
-    cliente.from('retiros_caja').select('monto').eq('caja_turno_id', turno.id)
-  ])
-  if (ventasRes.error) throw ventasRes.error
-  if (retirosRes.error) throw retirosRes.error
-  const ventasEfectivo = efectivoDeVentas(ventasRes.data)
-  const retiros = (retirosRes.data || []).reduce((acc, r) => acc + Number(r.monto), 0)
-  return { ventasEfectivo, retiros, disponible: Number(turno.monto_apertura) + ventasEfectivo - retiros }
-}
-
-// Emojis solo para las categorías de siempre; las nuevas salen con 📁
-const EMOJI_CATEGORIA = {
-  'Cámaras': '📷', 'NVR / Grabadores': '🖥️', 'Almacenamiento': '💾', 'Networking': '🌐',
-  'Accesorios': '🔌', 'Soportes y Paneles': '🛠️', 'Cámara Foco': '💡',
-}
-
-// ---------- Búsqueda de productos (sin tildes, varias palabras, apodos, código de barras y ficha) ----------
-const quitaTildes = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-
-function buscarProductos(lista, fichas, texto) {
-  const tokens = quitaTildes(texto).split(/[\s,]+/).filter(Boolean)
-  if (!tokens.length) return lista
-  const res = []
-  for (const p of lista) {
-    const f = fichas[p.id]
-    const specs = f?.especificaciones ? Object.entries(f.especificaciones).map(([k, v]) => `${k} ${v}`).join(' ') : ''
-    const principal = quitaTildes(`${p.nombre} ${p.marca || ''}`)
-    const otros = quitaTildes(`${p.tipo || ''} ${f?.apodos || ''} ${f?.codigo_barras || ''} ${specs}`)
-    let puntos = 0, ok = true
-    for (const t of tokens) {
-      if (principal.includes(t)) puntos += (principal.startsWith(t) || principal.includes(' ' + t)) ? 3 : 2
-      else if (otros.includes(t)) puntos += 1
-      else { ok = false; break }
-    }
-    if (ok) res.push({ p, puntos })
-  }
-  return res.sort((a, b) => b.puntos - a.puntos).map(x => x.p)
-}
 
 // Miniatura del producto: muestra la foto o un recuadro punteado si aún no tiene imagen
 function MiniFoto({ url, nombre, tam = 'w-12 h-12', onClick }) {
@@ -237,7 +71,26 @@ function App() {
 
   const [vistaAdmin, setVistaAdmin] = useState('dashboard')
   const [listaUsuarios, setListaUsuarios] = useState([])
-  const [listaProductosAdmin, setListaProductosAdmin] = useState([])
+  const [localesLista, setLocalesLista] = useState([])
+  const [nuevoLocal, setNuevoLocal] = useState('')
+  const [productosBase, setProductosBase] = useState([])
+  const [stockMapa, setStockMapa] = useState({})          // { productoId: { localId: cantidad } }
+  const [localesInv, setLocalesInv] = useState([])         // locales que guardan stock
+  const [miLocalId, setMiLocalId] = useState(null)         // local del usuario con sesión
+  const [vistaStock, setVistaStock] = useState('global')   // 'global' o el id de un local
+
+  // Lista del admin: stock = GLOBAL (suma de todos los locales) + desglose por local.
+  // Si el stock por local no cargó, se usa el stock de la tienda para no mostrar ceros falsos.
+  const hayStockLocal = Object.keys(stockMapa).length > 0
+  const listaProductosAdmin = productosBase.map((p) => {
+    if (!hayStockLocal) return { ...p, stock_global: p.stock, stock_por_local: {} }
+    const porLocal = stockMapa[p.id] || {}
+    const global = Object.values(porLocal).reduce((a, n) => a + n, 0)
+    return { ...p, stock: global, stock_global: global, stock_por_local: porLocal }
+  })
+  // Stock según el selector del inventario (global o de un local)
+  const stockVista = (p) => (vistaStock === 'global' || !hayStockLocal ? p.stock_global : (p.stock_por_local[vistaStock] ?? 0))
+
   const [listaTurnosAdmin, setListaTurnosAdmin] = useState([])
   const [rangoReporte, setRangoReporte] = useState('7')
   const [filasReporte, setFilasReporte] = useState([])
@@ -300,7 +153,6 @@ function App() {
   const [mostrarIngresos, setMostrarIngresos] = useState(false)
   const [mostrarMarcador, setMostrarMarcador] = useState(false)
 
-
   // Estados para Modal de Crear / Editar Producto (Admin)
   const [mostrarModalProductoAdmin, setMostrarModalProductoAdmin] = useState(false)
   const [modoEdicion, setModoEdicion] = useState(false)
@@ -316,6 +168,7 @@ function App() {
   const [mostrarEscaner, setMostrarEscaner] = useState(false)
   const [prodImagenUrl, setProdImagenUrl] = useState('')
   const [prodImagenArchivo, setProdImagenArchivo] = useState(null)
+  const [fichaAbierta, setFichaAbierta] = useState(false)
 
   // Estados para Cierre y Cuadre de Caja
   const [mostrarModalCierre, setMostrarModalCierre] = useState(false)
@@ -339,9 +192,27 @@ function App() {
   const [consultandoDocumento, setConsultandoDocumento] = useState(false)
   const [datosConsultados, setDatosConsultados] = useState(false)
 
-  // Notificaciones y resumen de cierre
+  // Notificaciones, resumen de cierre y Caja Fuerte
   const [toast, setToast] = useState(null)
   const [resumenCierre, setResumenCierre] = useState(null)
+  const [saldoCajaFuerte, setSaldoCajaFuerte] = useState(null) // lo que el sistema espera encontrar al abrir
+  const [notaApertura, setNotaApertura] = useState('')
+  const [cobrosTurnoDetalle, setCobrosTurnoDetalle] = useState(0)
+
+  // Al abrir turno: se consulta cuánto debería haber en la caja fuerte (último cierre ± movimientos)
+  useEffect(() => {
+    if (!session || turnoAbierto) return
+    let vigente = true
+    supabase.rpc('saldo_caja_fuerte').then(({ data, error }) => {
+      if (!vigente) return
+      if (error || data === null || data === undefined) { setSaldoCajaFuerte(null); return }
+      const saldo = Number(data)
+      setSaldoCajaFuerte(saldo)
+      setMontoApertura((m) => (m === '' ? saldo.toFixed(2) : m))
+    })
+    return () => { vigente = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, turnoAbierto])
 
   // Cierra el toast solo a los 4.5 segundos
   useEffect(() => {
@@ -449,10 +320,37 @@ function App() {
   }
 
   const cargarProductos = async () => {
-    const { data } = await supabase.from('productos').select('*').order('nombre')
+    const { data: { user } } = await supabase.auth.getUser()
+    const [{ data }, stockRes, locRes, yoRes] = await Promise.all([
+      supabase.from('productos').select('*').order('nombre'),
+      supabase.from('stock_local').select('producto_id, local_id, cantidad'),
+      supabase.from('locales').select('id, nombre, es_principal').eq('guarda_stock', true).eq('activo', true)
+        .order('es_principal', { ascending: false }).order('nombre'),
+      user ? supabase.from('usuarios').select('local_id').eq('id', user.id).maybeSingle() : Promise.resolve({ data: null }),
+    ])
+
+    const filasStock = stockRes.error ? [] : (stockRes.data || [])
+    const mapa = {}
+    filasStock.forEach((r) => {
+      if (!mapa[r.producto_id]) mapa[r.producto_id] = {}
+      mapa[r.producto_id][r.local_id] = r.cantidad
+    })
+    const locales = locRes.data || []
+    const miLocal = yoRes.data?.local_id || locales[0]?.id || null
+    setStockMapa(filasStock.length ? mapa : {})
+    setLocalesInv(locales)
+    setMiLocalId(miLocal)
+
     if (data) {
-      setProductos(data)
-      setListaProductosAdmin(data)
+      setProductosBase(data)
+      // Para vender: el stock es el del LOCAL del usuario (de ahí se descuenta); se avisa si hay en otros locales
+      setProductos(data.map((p) => {
+        if (!filasStock.length) return { ...p, stock_otros: 0 }
+        const porLocal = mapa[p.id] || {}
+        const global = Object.values(porLocal).reduce((a, n) => a + n, 0)
+        const propio = porLocal[miLocal] ?? 0
+        return { ...p, stock: propio, stock_otros: Math.max(global - propio, 0) }
+      }))
     }
     const { data: fi } = await supabase.from('productos_ficha')
       .select('producto_id, apodos, codigo_barras, imagen_url, especificaciones')
@@ -664,6 +562,7 @@ function App() {
     setTurnoDetalle(turno)
     setVentasTurnoDetalle([])
     setRetirosTurnoDetalle([])
+    setCobrosTurnoDetalle(0)
     setCargandoDetalle(true)
 
     const { data, error } = await supabase
@@ -692,6 +591,11 @@ function App() {
     } else {
       setRetirosTurnoDetalle(retiros || [])
     }
+    // Cobros en efectivo de pedidos que entraron a esta caja
+    const { data: cobros } = await supabase
+      .from('pedido_pagos').select('monto')
+      .eq('caja_turno_id', turno.id).eq('medio', 'efectivo').neq('estado', 'rechazado')
+    setCobrosTurnoDetalle((cobros || []).reduce((acc, x) => acc + Number(x.monto), 0))
     setCargandoDetalle(false)
   }
 
@@ -744,14 +648,35 @@ function App() {
   }
 
   const cargarUsuarios = async () => {
-    const { data } = await supabase.from('usuarios').select('*').order('created_at', { ascending: false })
+    const [{ data }, { data: locs }] = await Promise.all([
+      supabase.from('usuarios').select('*').order('created_at', { ascending: false }),
+      supabase.from('locales').select('id, nombre, tipo, tiene_caja, es_principal').eq('activo', true)
+        .order('es_principal', { ascending: false }).order('nombre')
+    ])
     if (data) setListaUsuarios(data)
+    if (locs) {
+      setLocalesLista(locs)
+      setNuevoLocal((actual) => actual || locs[0]?.id || '')
+    }
   }
 
-  const cambiarRolUsuario = async (id, rolActual) => {
-    const nuevoRol = rolActual === 'admin' ? 'cajero' : 'admin'
+  // Cada empleado pertenece a UN local (tienda, almacén…): ahí abre su caja y recibe los traslados
+  const cambiarLocalUsuario = async (id, localId) => {
+    if (!localId) return
+    const { error } = await supabase.from('usuarios').update({ local_id: localId }).eq('id', id)
+    if (error) notificar('No se pudo cambiar el local: ' + error.message)
+    else notificar('Local actualizado. El cambio aplica desde su próximo turno.')
+    cargarUsuarios()
+  }
+
+  const cambiarRolUsuario = async (id, nuevoRol) => {
+    if (!ROLES_USUARIO.some((r) => r.valor === nuevoRol)) return
+    if (id === session?.user?.id) return notificar('No puedes cambiar tu propio rango.', 'aviso')
+    if (nuevoRol === 'admin' && !window.confirm('¿Dar acceso de administrador a este usuario?')) return
     const { error } = await supabase.from('usuarios').update({ rol: nuevoRol }).eq('id', id)
-    if (!error) cargarUsuarios()
+    if (error) notificar('Error: no se pudo cambiar el rango. ' + error.message)
+    else notificar('Rango actualizado con éxito.')
+    cargarUsuarios()
   }
 
   const crearNuevoUsuario = async (e) => {
@@ -759,9 +684,7 @@ function App() {
     if (nuevoPasswordCrear.length < 6) return notificar('La contraseña temporal debe tener al menos 6 caracteres.')
     setCargando(true)
 
-    const supabaseSecundario = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
-    })
+    const supabaseSecundario = crearClienteTemporal()
 
     const { data: authData, error: authError } = await supabaseSecundario.auth.signUp({
       email: nuevoEmail,
@@ -780,7 +703,8 @@ function App() {
         nombre_completo: nuevoNombre,
         email: nuevoEmail,
         rol: nuevoRol,
-        debe_cambiar_password: true
+        debe_cambiar_password: true,
+        ...(nuevoLocal ? { local_id: nuevoLocal } : {})
       }])
 
       if (dbError) {
@@ -804,7 +728,6 @@ function App() {
       marca: prodMarca,
       tipo: prodTipo,
       precio: parseFloat(prodPrecio)
-      // El stock no se envía: solo cambia por ventas, pedidos, traslados, ingresos o ajustes con motivo.
     }
 
     let productoId = prodIdEditando
@@ -832,8 +755,6 @@ function App() {
       return
     }
 
-    // Ficha técnica (apodos, código de barras, especificaciones)
-    // Foto (si se eligió una nueva); si falla la subida, se conserva la anterior
     let imagenUrl = prodImagenUrl
     if (prodImagenArchivo) {
       const r = await subirImagen(supabase, productoId, prodImagenArchivo)
@@ -876,11 +797,11 @@ function App() {
     setProdSpecs({})
     setProdImagenUrl('')
     setProdImagenArchivo(null)
+    setFichaAbierta(false)
     setMostrarModalProductoAdmin(true)
   }
 
   const abrirModalEditar = async (prod) => {
-    // Se carga la ficha antes de abrir el modal para que el editor nazca con sus datos
     const ficha = await cargarFicha(supabase, prod.id)
     setModoEdicion(true)
     setProdIdEditando(prod.id)
@@ -894,19 +815,25 @@ function App() {
     setProdSpecs(ficha?.especificaciones ?? {})
     setProdImagenUrl(ficha?.imagen_url ?? '')
     setProdImagenArchivo(null)
+    setFichaAbierta(false)
     setMostrarModalProductoAdmin(true)
   }
 
   const abrirCajaTurno = async (e) => {
     e.preventDefault()
+    const montoInicial = parseFloat(montoApertura)
+    if (Number.isNaN(montoInicial) || montoInicial < 0) {
+      return notificar('Ingresa el efectivo contado al abrir (0 o más).', 'aviso')
+    }
     setCargando(true)
 
     const { data, error } = await supabase
       .from('caja_turnos')
       .insert([{
-        monto_apertura: parseFloat(montoApertura),
+        monto_apertura: montoInicial,
         usuario_id: session.user.id,
-        estado: 'Abierta'
+        estado: 'Abierta',
+        ...(notaApertura.trim() ? { nota_apertura: notaApertura.trim() } : {})
       }])
       .select()
       .single()
@@ -915,8 +842,9 @@ function App() {
       notificar('Error al abrir la caja: ' + error.message)
     } else {
       setTurnoAbierto(data)
+      setNotaApertura('')
       cargarProductos()
-        cargarClientes()
+      cargarClientes()
     }
     setCargando(false)
   }
@@ -932,7 +860,9 @@ function App() {
       ))
     } else {
       if (producto.stock < 1) {
-        return notificar('Este producto no tiene stock disponible.')
+        return notificar(producto.stock_otros > 0
+          ? `Sin stock en tu local. Hay ${producto.stock_otros} en otros locales: pide un traslado.`
+          : 'Este producto no tiene stock disponible.')
       }
       setCarrito([...carrito, { ...producto, cantidad: 1 }])
     }
@@ -1080,7 +1010,7 @@ function App() {
       (filtroTipoAdmin === 'Todos' || p.tipo === filtroTipoAdmin) &&
       (filtroMarcaAdmin === 'Todos' || p.marca === filtroMarcaAdmin) &&
       (filtroImagen === 'todos' || (filtroImagen === 'con') === !!fichas[p.id]?.imagen_url) &&
-      (filtroStockAdmin === 'todos' || (filtroStockAdmin === 'agotado' ? p.stock <= 0 : (p.stock > 0 && p.stock < 5)))),
+      (filtroStockAdmin === 'todos' || (filtroStockAdmin === 'agotado' ? stockVista(p) <= 0 : (stockVista(p) > 0 && stockVista(p) < 5)))),
     fichas, busquedaAdmin)
   const sinImagenCount = listaProductosAdmin.filter(p => !fichas[p.id]?.imagen_url).length
   const tiposAdmin = ['Todos', ...Array.from(new Set(listaProductosAdmin.map(p => p.tipo).filter(Boolean)))]
@@ -1093,6 +1023,7 @@ function App() {
   const modulosAdmin = [
     { vista: 'dashboard', icono: LayoutDashboard, titulo: 'Resumen', ir: () => setVistaAdmin('dashboard') },
     { vista: 'cuadre', icono: Wallet, titulo: 'Cuadre de caja', ir: () => { setVistaAdmin('cuadre'); cargarTurnosAdmin() } },
+    { vista: 'cajafuerte', icono: Lock, titulo: 'Caja fuerte', ir: () => setVistaAdmin('cajafuerte') },
     { vista: 'reportes', icono: BarChart3, titulo: 'Reportes y analítica', ir: () => { setVistaAdmin('reportes'); cargarProductos(); cargarReporteVentas(rangoReporte) } },
     { vista: 'productos', icono: Package, titulo: 'Inventario', ir: () => { setVistaAdmin('productos'); cargarProductos() } },
     { vista: 'usuarios', icono: Users, titulo: 'Usuarios', ir: () => { setVistaAdmin('usuarios'); cargarUsuarios() } },
@@ -1227,77 +1158,40 @@ function App() {
   // --- CIERRE DE CAJA CALCULANDO EL MONTO ESPERADO ---
   const confirmarCierreCaja = async (e) => {
     e.preventDefault()
+    const efectivoContado = parseFloat(efectivoRealCaja)
+    if (Number.isNaN(efectivoContado) || efectivoContado < 0) {
+      return notificar('Ingresa el efectivo contado en caja (0 o más).', 'aviso')
+    }
     setCargando(true)
 
-    const { error: authError } = await supabaseAuth.auth.signInWithPassword({
-      email: session.user.email,
-      password: passwordCierre
-    })
-    await supabaseAuth.auth.signOut()
+    const passwordCorrecta = await verificarPassword(session.user.email, passwordCierre)
 
-    if (authError) {
+    if (!passwordCorrecta) {
       notificar('Contraseña incorrecta. No se puede cerrar la caja.')
       setCargando(false)
       return
     }
 
     try {
-      // 1. Obtener todas las ventas hechas en este turno abierto
-      const { data: ventasTurno, error: ventasError } = await supabase
-        .from('ventas')
-        .select('total, medio_pago, monto_efectivo')
-        .eq('caja_turno_id', turnoAbierto.id)
-
-      if (ventasError) throw ventasError
-
-      // Retiros autorizados durante el turno (salieron de la caja física)
-      const { data: retirosTurno, error: retirosError } = await supabase
-        .from('retiros_caja')
-        .select('monto')
-        .eq('caja_turno_id', turnoAbierto.id)
-      if (retirosError) throw retirosError
-      const totalRetiros = (retirosTurno || []).reduce((acc, r) => acc + Number(r.monto), 0)
-
-      // 2. Esperado en caja = sencillo inicial + ventas en efectivo - retiros
-      const filasVentas = ventasTurno || []
-      const totalVentas = filasVentas.reduce((acc, v) => acc + Number(v.total), 0)
-      // Solo el efectivo entra al cuadre; Yape/Plin y POS no están en la caja física.
-      // Ventas antiguas sin monto_efectivo: se cuentan solo si fueron 100% en efectivo.
-      const ventasEfectivo = filasVentas.reduce((acc, v) => acc + (
-        v.monto_efectivo != null
-          ? Number(v.monto_efectivo)
-          : (v.medio_pago === 'Efectivo' ? Number(v.total) : 0)
-      ), 0)
-      const ventasDigitales = totalVentas - ventasEfectivo
-      const montoEsperado = Number(turnoAbierto.monto_apertura) + ventasEfectivo - totalRetiros
-      const efectivoReal = parseFloat(efectivoRealCaja)
-      const diferenciaCalculada = efectivoReal - montoEsperado
-
-      // 3. Actualizar el turno de caja con los montos calculados
-      const { error: dbError } = await supabase
-        .from('caja_turnos')
-        .update({ 
-          estado: 'Cerrada', 
-          monto_cierre_esperado: montoEsperado,
-          monto_cierre_real: efectivoReal,
-          diferencia: diferenciaCalculada,
-          fecha_cierre: new Date() 
-        })
-        .eq('id', turnoAbierto.id)
-
+      // El cierre se calcula y se guarda en el SERVIDOR: el navegador ya no decide cuánto se esperaba.
+      const { data: cierre, error: dbError } = await supabase.rpc('cerrar_turno_caja', {
+        p_turno: turnoAbierto.id,
+        p_efectivo_real: efectivoContado
+      })
       if (dbError) throw dbError
 
       // Resumen para el modal; el turno se limpia recién al pulsar "Finalizar"
       setResumenCierre({
-        apertura: Number(turnoAbierto.monto_apertura),
-        cantidadVentas: filasVentas.length,
-        totalVentas,
-        ventasEfectivo,
-        ventasDigitales,
-        retiros: totalRetiros,
-        esperado: montoEsperado,
-        real: efectivoReal,
-        diferencia: diferenciaCalculada
+        apertura: Number(cierre.apertura),
+        cantidadVentas: Number(cierre.cantidad_ventas),
+        totalVentas: Number(cierre.total_ventas),
+        ventasEfectivo: Number(cierre.ventas_efectivo),
+        ventasDigitales: Number(cierre.total_ventas) - Number(cierre.ventas_efectivo),
+        cobrosPedidos: Number(cierre.cobros_pedidos),
+        retiros: Number(cierre.retiros),
+        esperado: Number(cierre.esperado),
+        real: Number(cierre.real),
+        diferencia: Number(cierre.diferencia)
       })
 
       setCarrito([])
@@ -1376,6 +1270,7 @@ function App() {
                 <div className="divide-y divide-zinc-100">
                   {fila('Sencillo inicial', resumenCierre.apertura)}
                   {fila('Ventas en efectivo', resumenCierre.ventasEfectivo)}
+                  {resumenCierre.cobrosPedidos > 0 && fila('Cobros de pedidos en efectivo', resumenCierre.cobrosPedidos)}
                   {resumenCierre.retiros > 0 && fila('Retiros de caja (-)', resumenCierre.retiros)}
                   {fila('Monto esperado', resumenCierre.esperado, true)}
                   {fila('Efectivo contado', resumenCierre.real, true)}
@@ -1496,20 +1391,21 @@ function App() {
       </div>
     )
   }
-  // --- KIOSKO ---
+
   // --- VISTA DE MODO KIOSKO (SOLO MARCADOR DE ASISTENCIA) ---
   if (rol === 'kiosko') {
     return (
       <>
         {capaGlobal}
         <AsistenciaMarcador
-          modoKioskoDedicado={true}
+          exigirAdmin={true}
           supabaseAuth={supabaseAuth}
           onSalir={cerrarSesion}
         />
       </>
     )
   }
+
   // --- VISTA DE ADMINISTRADOR ---
   if (rol === 'admin') {
     return (
@@ -1669,6 +1565,13 @@ function App() {
           <AdminWeb onVolver={() => setVistaAdmin('dashboard')} notificar={notificar} />
         )}
 
+        {vistaAdmin === 'cajafuerte' && (
+          <CajaFuerteView
+            enPagina
+            onCerrar={() => setVistaAdmin('dashboard')}
+          />
+        )}
+
         {vistaAdmin === 'despachos' && (
           <Despachos
             enPagina
@@ -1679,12 +1582,15 @@ function App() {
             onCambio={cargarProductos}
           />
         )}
+
         {vistaAdmin === 'asistencia' && (
           <AsistenciaAdmin notificar={notificar} onAbrirMarcador={() => setMostrarMarcador(true)} />
         )}
+
         {mostrarMarcador && (
-          <AsistenciaMarcador adminEmail={session?.user?.email} supabaseAuth={supabaseAuth} onSalir={() => setMostrarMarcador(false)} />
-)}
+          <AsistenciaMarcador exigirAdmin={false} supabaseAuth={supabaseAuth} onSalir={() => setMostrarMarcador(false)} />
+        )}
+
         {vistaAdmin === 'cuentas' && (
           <AdminCuentas onVolver={() => setVistaAdmin('dashboard')} notificar={notificar} />
         )}
@@ -1851,8 +1757,9 @@ function App() {
 
                     <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
                       <div><span className="block text-[11px] text-zinc-500">Sencillo inicial</span><b>{soles(turnoDetalle.monto_apertura)}</b></div>
+                      <div><span className="block text-[11px] text-zinc-500">Cobros de pedidos</span><b>{soles(cobrosTurnoDetalle)}</b></div>
                       <div><span className="block text-[11px] text-zinc-500">Retiros</span><b className={totalRetirosDetalle > 0 ? 'text-indigo-700' : ''}>{totalRetirosDetalle > 0 ? '-' : ''}{soles(totalRetirosDetalle)}</b></div>
-                      <div><span className="block text-[11px] text-zinc-500">Esperado en caja</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_esperado) : soles(Number(turnoDetalle.monto_apertura) + r.efectivo - totalRetirosDetalle) + ' (parcial)'}</b></div>
+                      <div><span className="block text-[11px] text-zinc-500">Esperado en caja</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_esperado) : soles(Number(turnoDetalle.monto_apertura) + r.efectivo + cobrosTurnoDetalle - totalRetirosDetalle) + ' (parcial)'}</b></div>
                       <div><span className="block text-[11px] text-zinc-500">Efectivo contado</span><b>{cerrado ? soles(turnoDetalle.monto_cierre_real) : 'En caja'}</b></div>
                       <div>
                         <span className="block text-[11px] text-zinc-500">Diferencia</span>
@@ -2139,7 +2046,7 @@ function App() {
                     {sinImagenCount > 0 && <> · <span className="text-amber-600 font-semibold">{sinImagenCount} sin imagen</span></>}
                   </p>
                 </div>
-                <div className="flex gap-4 justify-end items-center">
+                <div className="flex flex-wrap gap-3 justify-end items-center">
                   <button onClick={() => setMostrarIngresos(true)} className="bg-white border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-semibold py-2 px-4 rounded-lg transition text-sm">
                     <PackagePlus className="w-4 h-4 inline -mt-0.5 mr-1.5 text-zinc-500" />Ingresos de stock
                   </button>
@@ -2156,40 +2063,48 @@ function App() {
                 </div>
               </div>
 
-              <div className="flex flex-col lg:flex-row gap-3">
-                <div className="relative flex-1">
+              <div className="space-y-3">
+                <div className="relative">
                   <input
                     type="text" placeholder="Buscar por nombre, marca, apodo, código de barras o ficha técnica…"
                     value={busquedaAdmin} onChange={(e) => setBusquedaAdmin(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter' && productosAdminFiltrados.length === 1) abrirModalEditar(productosAdminFiltrados[0]) }}
-                    className="w-full pl-4 pr-10 py-2 border border-zinc-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 bg-white"
+                    className="w-full pl-4 pr-10 py-2.5 border border-zinc-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 bg-white"
                   />
                   {busquedaAdmin && (
                     <button onClick={() => setBusquedaAdmin('')} aria-label="Limpiar búsqueda" className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"><X className="w-4 h-4" /></button>
                   )}
                 </div>
-                <select value={filtroTipoAdmin} onChange={(e) => setFiltroTipoAdmin(e.target.value)} aria-label="Filtrar por categoría" className={claseSelectFiltro}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
+                <select value={filtroTipoAdmin} onChange={(e) => setFiltroTipoAdmin(e.target.value)} aria-label="Filtrar por categoría" className={claseSelectFiltro + ' w-full'}>
                   <option value="Todos">Todas las categorías ({listaProductosAdmin.length})</option>
                   {tiposAdmin.filter(t => t !== 'Todos').map(t => (
                     <option key={t} value={t}>{t} ({conteoTiposAdmin[t] || 0})</option>
                   ))}
                 </select>
-                <select value={filtroMarcaAdmin} onChange={(e) => setFiltroMarcaAdmin(e.target.value)} aria-label="Filtrar por marca" className={claseSelectFiltro}>
+                <select value={filtroMarcaAdmin} onChange={(e) => setFiltroMarcaAdmin(e.target.value)} aria-label="Filtrar por marca" className={claseSelectFiltro + ' w-full'}>
                   <option value="Todos">Todas las marcas</option>
                   {marcasAdmin.map(m => (
                     <option key={m} value={m}>{m} ({conteoMarcasAdmin[m] || 0})</option>
                   ))}
                 </select>
-                <select value={filtroImagen} onChange={(e) => setFiltroImagen(e.target.value)} aria-label="Filtrar por imagen" className={claseSelectFiltro}>
+                <select value={filtroImagen} onChange={(e) => setFiltroImagen(e.target.value)} aria-label="Filtrar por imagen" className={claseSelectFiltro + ' w-full'}>
                   <option value="todos">Con y sin imagen</option>
                   <option value="con">Con imagen</option>
                   <option value="sin">Sin imagen</option>
                 </select>
-                <select value={filtroStockAdmin} onChange={(e) => setFiltroStockAdmin(e.target.value)} aria-label="Filtrar por stock" className={claseSelectFiltro}>
+                {localesInv.length > 1 && hayStockLocal && (
+                  <select value={vistaStock} onChange={(e) => setVistaStock(e.target.value)} aria-label="Ver stock de" className={claseSelectFiltro + ' w-full'}>
+                    <option value="global">Stock: global (todos los locales)</option>
+                    {localesInv.map(l => <option key={l.id} value={l.id}>Stock: solo {l.nombre}</option>)}
+                  </select>
+                )}
+                <select value={filtroStockAdmin} onChange={(e) => setFiltroStockAdmin(e.target.value)} aria-label="Filtrar por stock" className={claseSelectFiltro + ' w-full'}>
                   <option value="todos">Todo el stock</option>
                   <option value="bajo">Stock bajo (menos de 5)</option>
                   <option value="agotado">Agotado</option>
                 </select>
+                </div>
               </div>
             </div>
 
@@ -2225,11 +2140,19 @@ function App() {
                         <td className="p-4 text-zinc-500">{prod.tipo}</td>
                         <td className="p-4 font-bold text-emerald-700">S/ {prod.precio.toFixed(2)}</td>
                         <td className="p-4">
-                          {prod.stock <= 0
-                            ? <span className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded-full">Agotado</span>
-                            : prod.stock < 5
-                              ? <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-full">Bajo · {prod.stock}</span>
-                              : <span className="text-zinc-700">{prod.stock} unids.</span>}
+                          {(() => {
+                            const st = stockVista(prod)
+                            return st <= 0
+                              ? <span className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded-full">Agotado</span>
+                              : st < 5
+                                ? <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-full">Bajo · {st}</span>
+                                : <span className="text-zinc-700">{st} unids.</span>
+                          })()}
+                          {vistaStock === 'global' && hayStockLocal && localesInv.length > 1 && (
+                            <span className="block text-[11px] text-zinc-400 mt-1">
+                              {localesInv.map(l => `${l.nombre} ${prod.stock_por_local[l.id] ?? 0}`).join(' · ')}
+                            </span>
+                          )}
                         </td>
                         <td className="p-4 text-center">
                           <button
@@ -2293,16 +2216,20 @@ function App() {
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 mb-1.5">Rol</label>
                     <select value={nuevoRol} onChange={(e) => setNuevoRol(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm">
-                      <option value="cajero">Cajero</option>
-                      <option value="admin">Administrador</option>
-                      <option value="kiosko">Marcador / Kiosko</option>
+                      {ROLES_USUARIO.map((r) => <option key={r.valor} value={r.valor}>{r.etiqueta}</option>)}
                     </select>
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-xs font-medium text-zinc-600 mb-1.5">Contraseña Temporal</label>
                     <input type="password" required value={nuevoPasswordCrear} onChange={(e) => setNuevoPasswordCrear(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm" placeholder="Min. 6 caracteres" />
                   </div>
-                  <div className="md:col-span-3 flex justify-end">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-600 mb-1.5">Local</label>
+                    <select value={nuevoLocal} onChange={(e) => setNuevoLocal(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm">
+                      {localesLista.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                    </select>
+                  </div>
+                  <div className="md:col-span-2 flex justify-end">
                     <button type="submit" disabled={cargando} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-6 rounded-lg transition text-sm">
                       {cargando ? 'Guardando...' : 'Guardar Empleado'}
                     </button>
@@ -2318,7 +2245,8 @@ function App() {
                     <th className="p-4 font-semibold">Nombre Completo</th>
                     <th className="p-4 font-semibold">Correo</th>
                     <th className="p-4 font-semibold">Rango</th>
-                    <th className="p-4 font-semibold">Acciones</th>
+                    <th className="p-4 font-semibold">Local</th>
+                    <th className="p-4 font-semibold">Cambiar rango</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 text-sm">
@@ -2327,14 +2255,24 @@ function App() {
                       <td className="p-4 font-medium text-zinc-800">{usuario.nombre_completo}</td>
                       <td className="p-4 text-zinc-500">{usuario.email}</td>
                       <td className="p-4">
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${usuario.rol === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${usuario.rol === 'admin' ? 'bg-purple-100 text-purple-700' : usuario.rol === 'kiosko' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
                           {usuario.rol.toUpperCase()}
                         </span>
                       </td>
                       <td className="p-4">
-                        <button onClick={() => cambiarRolUsuario(usuario.id, usuario.rol)} className="text-sm bg-zinc-100 hover:bg-zinc-200 text-zinc-700 px-3 py-1 rounded transition">
-                          Cambiar Rango
-                        </button>
+                        <select value={usuario.local_id || ''} onChange={(e) => cambiarLocalUsuario(usuario.id, e.target.value)}
+                          className="px-2 py-1 border rounded-lg bg-white text-sm" title={usuario.rol === 'admin' ? 'Un administrador trabaja en todos los locales' : 'Local donde abre su caja y recibe traslados'}>
+                          {!usuario.local_id && <option value="">Sin local</option>}
+                          {localesLista.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                        </select>
+                      </td>
+                      <td className="p-4">
+                        <select value={usuario.rol} onChange={(e) => cambiarRolUsuario(usuario.id, e.target.value)}
+                          disabled={usuario.id === session?.user?.id}
+                          title={usuario.id === session?.user?.id ? 'No puedes cambiar tu propio rango' : 'Cambiar rango'}
+                          className="px-2 py-1 border rounded-lg bg-white text-sm disabled:opacity-50">
+                          {ROLES_USUARIO.map((r) => <option key={r.valor} value={r.valor}>{r.etiqueta}</option>)}
+                        </select>
                       </td>
                     </tr>
                   ))}
@@ -2372,75 +2310,153 @@ function App() {
           />
         )}
 
-        {/* MODAL DE PRODUCTO */}
-        {mostrarModalProductoAdmin && (
-          <div className="fixed inset-0 bg-zinc-900/40 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
-            <div className="bg-white p-6 rounded-xl shadow-xl w-full max-w-lg border border-emerald-200 max-h-[90vh] overflow-y-auto">
-              <h3 className="text-lg font-bold text-zinc-800 mb-1">
-                {modoEdicion ? 'Editar producto existente' : 'Registrar nuevo producto'}
-              </h3>
-              <form onSubmit={guardarProductoAdmin} className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Nombre del Producto</label>
-                  <input type="text" required placeholder="Ej. Cámara Domo 4K Hikvision" value={prodNombre} onChange={(e) => setProdNombre(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Marca</label>
-                  <select required value={prodMarca} onChange={(e) => setProdMarca(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm bg-white">
-                    {(prodMarca && !listaMarcas.includes(prodMarca) ? [prodMarca, ...listaMarcas] : listaMarcas).map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Categoría (Tipo)</label>
-                  <select value={prodTipo} onChange={(e) => setProdTipo(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm bg-white">
-                    {(prodTipo && !listaCategorias.includes(prodTipo) ? [prodTipo, ...listaCategorias] : listaCategorias).map(c => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Precio de Venta (S/)</label>
-                  <input type="number" step="0.10" required placeholder="0.00" value={prodPrecio} onChange={(e) => setProdPrecio(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Stock en tienda</label>
-                  <div className="w-full px-3 py-2 border rounded-xl text-sm bg-zinc-50 text-zinc-700">
-                    <b>{modoEdicion ? (prodStock === '' ? 0 : prodStock) : 0}</b>
+        {/* MODAL DE PRODUCTO (DÍPTICO DESPLEGABLE) */}
+        {mostrarModalProductoAdmin && (() => {
+          const totalSpecs = Object.keys(prodSpecs || {}).length
+          return (
+            <div className="fixed inset-0 bg-zinc-900/40 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
+              <div className={`bg-white rounded-xl shadow-xl w-full ${fichaAbierta ? 'max-w-4xl' : 'max-w-lg'} border border-zinc-200 max-h-[90vh] flex flex-col overflow-hidden transition-all duration-200`}>
+                <div className="px-6 py-4 border-b border-zinc-200 flex items-center justify-between shrink-0">
+                  <div>
+                    <h3 className="text-base font-bold text-zinc-800">
+                      {modoEdicion ? 'Editar producto' : 'Registrar nuevo producto'}
+                    </h3>
+                    <p className="text-xs text-zinc-400">Datos generales del catálogo</p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setMostrarModalProductoAdmin(false)}
+                    aria-label="Cerrar"
+                    className="text-zinc-400 hover:text-zinc-700 p-1 rounded-lg hover:bg-zinc-100 transition"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
-                <div className="md:col-span-2">
-                  <SelectorImagen urlActual={prodImagenUrl} onArchivo={setProdImagenArchivo} />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Apodos y N.º de panel (separados por coma)</label>
-                  <input type="text" placeholder="Ej. 5, robot, giratoria, interior" value={prodApodos} onChange={(e) => setProdApodos(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm" />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-600 mb-1.5">Código de barras (escanea con el lector o escribe)</label>
-                  <div className="flex gap-2">
-                    <input type="text" inputMode="numeric" placeholder="Ej. 6939554912345" value={prodCodigo} onChange={(e) => setProdCodigo(e.target.value)} className="w-full px-3 py-2 border rounded-xl text-sm" />
-                    <button type="button" onClick={() => setMostrarEscaner(true)} className="shrink-0 bg-zinc-800 hover:bg-zinc-900 text-white font-bold px-4 rounded-xl text-sm">Escanear</button>
+
+                <form onSubmit={guardarProductoAdmin} className="flex flex-col flex-1 min-h-0">
+                  <div className={`p-6 overflow-y-auto grid grid-cols-1 ${fichaAbierta ? 'lg:grid-cols-12 gap-6' : 'gap-4'}`}>
+                    {/* HOJA IZQUIERDA: DATOS PRINCIPALES */}
+                    <div className={`${fichaAbierta ? 'lg:col-span-5' : ''} space-y-4`}>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-600 mb-1.5">Nombre del Producto</label>
+                        <input type="text" required placeholder="Ej. Cámara Domo 4K Hikvision" value={prodNombre} onChange={(e) => setProdNombre(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm" />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-600 mb-1.5">Marca</label>
+                          <select required value={prodMarca} onChange={(e) => setProdMarca(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm bg-white">
+                            {(prodMarca && !listaMarcas.includes(prodMarca) ? [prodMarca, ...listaMarcas] : listaMarcas).map(m => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-600 mb-1.5">Categoría</label>
+                          <select value={prodTipo} onChange={(e) => setProdTipo(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm bg-white">
+                            {(prodTipo && !listaCategorias.includes(prodTipo) ? [prodTipo, ...listaCategorias] : listaCategorias).map(c => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="-mt-2 text-right">
+                        <button type="button" onClick={() => setMostrarGestorListas(true)} className="text-[11px] font-semibold text-emerald-700 hover:underline">
+                          + Gestionar marcas o categorías
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-600 mb-1.5">Precio de Venta (S/)</label>
+                          <input type="number" step="0.10" required placeholder="0.00" value={prodPrecio} onChange={(e) => setProdPrecio(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-600 mb-1.5">Stock actual</label>
+                          <div className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm bg-zinc-50 text-zinc-700">
+                            <span className="font-bold text-zinc-900">
+                              {modoEdicion ? (listaProductosAdmin.find(x => x.id === prodIdEditando)?.stock ?? 0) : 0} unids.
+                            </span>
+                            {modoEdicion && hayStockLocal && localesInv.length > 1 && (
+                              <span
+                                className="block text-[11px] text-zinc-500 truncate"
+                                title={localesInv.map(l => `${l.nombre}: ${listaProductosAdmin.find(x => x.id === prodIdEditando)?.stock_por_local?.[l.id] ?? 0}`).join(' · ')}
+                              >
+                                {localesInv.map(l => `${l.nombre} ${listaProductosAdmin.find(x => x.id === prodIdEditando)?.stock_por_local?.[l.id] ?? 0}`).join(' · ')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-600 mb-1.5">Apodos y N.º de panel (separados por coma)</label>
+                        <input type="text" placeholder="Ej. 5, robot, giratoria, interior" value={prodApodos} onChange={(e) => setProdApodos(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm" />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-600 mb-1.5">Código de barras</label>
+                        <div className="flex gap-2">
+                          <input type="text" inputMode="numeric" placeholder="Ej. 6939554912345" value={prodCodigo} onChange={(e) => setProdCodigo(e.target.value)} className="w-full px-3 py-2 border border-zinc-200 rounded-xl text-sm" />
+                          <button type="button" onClick={() => setMostrarEscaner(true)} className="shrink-0 bg-zinc-800 hover:bg-zinc-900 text-white font-semibold px-3.5 rounded-xl text-xs transition">Escanear</button>
+                        </div>
+                        {mostrarEscaner && (
+                          <EscanerCodigo
+                            onCodigo={(c) => { setProdCodigo(c); setMostrarEscaner(false) }}
+                            onCerrar={(msg) => { setMostrarEscaner(false); if (msg) notificar(msg, 'aviso') }}
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <SelectorImagen urlActual={prodImagenUrl} onArchivo={setProdImagenArchivo} />
+                      </div>
+
+                      {/* BOTÓN PARA DESPLEGAR / PLEGAR EL DÍPTICO */}
+                      <button
+                        type="button"
+                        onClick={() => setFichaAbierta(v => !v)}
+                        className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition ${
+                          fichaAbierta
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-zinc-50 hover:bg-zinc-100 border-zinc-200 text-zinc-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <SlidersHorizontal className="w-4 h-4 text-emerald-600" />
+                          <span>Ficha técnica y plantillas</span>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] bg-white border border-zinc-200 text-zinc-600">
+                            {totalSpecs}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-emerald-700">
+                          {fichaAbierta ? (
+                            <>Plegar <ChevronLeft className="w-4 h-4" /></>
+                          ) : (
+                            <>Desplegar <ChevronRight className="w-4 h-4" /></>
+                          )}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* HOJA DERECHA: FICHA TÉCNICA (SE MANTIENE MONTADA PARA NO PERDER FILAS AL PLEGAR) */}
+                    <div className={fichaAbierta ? 'lg:col-span-7 border-t pt-4 lg:border-t-0 lg:pt-0 lg:border-l lg:border-zinc-200 lg:pl-6 flex flex-col' : 'hidden'}>
+                      <SpecsEditor key={prodIdEditando ?? 'nuevo'} inicial={prodSpecs} tipo={prodTipo} onChange={setProdSpecs} />
+                    </div>
                   </div>
-                  {mostrarEscaner && (
-                    <EscanerCodigo
-                      onCodigo={(c) => { setProdCodigo(c); setMostrarEscaner(false) }}
-                      onCerrar={(msg) => { setMostrarEscaner(false); if (msg) notificar(msg, 'aviso') }}
-                    />
-                  )}
-                </div>
-                <div className="md:col-span-2">
-                  <SpecsEditor key={prodIdEditando ?? 'nuevo'} inicial={prodSpecs} tipo={prodTipo} onChange={setProdSpecs} />
-                </div>
-                <div className="md:col-span-2 flex gap-3 mt-4">
-                  <button type="button" onClick={() => setMostrarModalProductoAdmin(false)} className="w-1/2 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-bold py-2.5 rounded-xl transition text-sm">Cancelar</button>
-                  <button type="submit" disabled={cargando} className="w-1/2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl transition text-sm shadow-md">Guardar</button>
-                </div>
-              </form>
+
+                  <div className="px-6 py-3.5 border-t border-zinc-200 bg-zinc-50 flex justify-end gap-3 shrink-0">
+                    <button type="button" onClick={() => setMostrarModalProductoAdmin(false)} className="px-5 bg-white border border-zinc-200 hover:bg-zinc-100 text-zinc-700 font-semibold py-2 rounded-xl transition text-sm">Cancelar</button>
+                    <button type="submit" disabled={cargando} className="px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-xl transition text-sm shadow-sm">
+                      {cargando ? 'Guardando...' : 'Guardar producto'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
-          </div>
-        )}
+          )
+        })()}
       </div>
     )
   }
@@ -2494,10 +2510,10 @@ function App() {
           <div className="max-w-sm mx-auto bg-white p-6 rounded-xl border border-zinc-200 shadow-sm mt-16">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 text-zinc-700"><Wallet className="w-5 h-5" /></div>
             <h2 className="mt-4 text-base font-semibold text-zinc-900">Apertura de turno</h2>
-            <p className="text-xs text-zinc-500 mt-1 mb-5">Ingresa el monto de sencillo con el que inicias el día.</p>
+            <p className="text-xs text-zinc-500 mt-1 mb-5">{saldoCajaFuerte !== null ? 'Cuenta el efectivo de la caja fuerte. Debe coincidir con lo que quedó al cerrar.' : 'Ingresa el monto de sencillo con el que inicias el día.'}</p>
             <form onSubmit={abrirCajaTurno} className="flex flex-col gap-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 mb-1.5">Monto inicial (sencillo)</label>
+                <label className="block text-xs font-medium text-zinc-600 mb-1.5">{saldoCajaFuerte !== null ? 'Efectivo contado en la caja fuerte' : 'Monto inicial (sencillo)'}</label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 text-sm font-medium">S/</span>
                   <input
@@ -2508,6 +2524,22 @@ function App() {
                   />
                 </div>
               </div>
+              {saldoCajaFuerte !== null && (() => {
+                const contado = parseFloat(montoApertura)
+                const dif = Number.isNaN(contado) ? 0 : contado - saldoCajaFuerte
+                const hayDif = Math.abs(dif) > 0.004
+                return (
+                  <>
+                    <p className="text-xs text-zinc-500">Según el sistema, la caja fuerte debe tener <b className="text-zinc-800">S/ {saldoCajaFuerte.toFixed(2)}</b> (último cierre y movimientos).</p>
+                    {hayDif && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                        <p className="text-xs font-medium text-amber-800">Diferencia de {dif > 0 ? '+' : '−'}S/ {Math.abs(dif).toFixed(2)} con lo esperado. Indica el motivo: quedará registrado.</p>
+                        <textarea required rows={2} value={notaApertura} onChange={(e) => setNotaApertura(e.target.value)} className="mt-2 w-full px-3 py-2 border rounded-lg text-sm" placeholder="Ej. retiro no registrado, error de conteo…" />
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
               <button type="submit" disabled={cargando} className="w-full bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-400 text-white font-medium py-2.5 px-4 rounded-lg transition text-sm">
                 {cargando ? 'Abriendo caja...' : 'Abrir caja y empezar a vender'}
               </button>
@@ -2573,7 +2605,9 @@ function App() {
                       <div className="min-w-0 flex-1">
                         <div className="flex justify-between items-start gap-2">
                           <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">{prod.marca}</span>
-                          <span className={`text-xs font-bold ${prod.stock < 5 ? 'text-red-500' : 'text-zinc-400'}`}>Stock: {prod.stock}</span>
+                          <span className={`text-xs font-bold ${prod.stock < 5 ? 'text-red-500' : 'text-zinc-400'}`}>
+                            Stock: {prod.stock}{prod.stock_otros > 0 ? ` · otros locales: ${prod.stock_otros}` : ''}
+                          </span>
                         </div>
                         <h4 className="font-bold text-zinc-800 mt-1.5 text-sm leading-snug">{prod.nombre}</h4>
                         <p className="text-xs text-zinc-500">{prod.tipo}</p>

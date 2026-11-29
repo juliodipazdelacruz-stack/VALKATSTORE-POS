@@ -5,7 +5,8 @@ import { Clock, Monitor, X, TriangleAlert } from 'lucide-react'
 import { supabase } from "@/services/supabase";
 import {
   DIAS_CORTOS, calcularMes, crearResolvedorTurnos, diasDeSemana, diasDelMes, duracionHorarioMin, formatoMin, horaLima, hoyLima,
-  inicioSemana, isoALocal, isodow, localAISO, minutosAntes, minutosTarde, minutosTrabajados, partesLima, programarTurno, sumarDias
+  inicioSemana, isoALocal, isodow, jornadaNetaMin, localAISO, minutosAntes, minutosExcesoRefrigerio, minutosTarde, minutosTrabajados,
+  partesLima, programarTurno, refrigerioReal, sumarDias
 } from '../utils/asistenciaCalculos'
 
 const inp = 'w-full px-3.5 py-2 border border-zinc-200 rounded-lg text-sm text-zinc-900 bg-white placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
@@ -19,7 +20,7 @@ const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', '
 const mesLargo = (m) => `${MESES[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
 const fechaCorta = (f) => { const [, m, d] = f.split('-'); return `${DIAS_CORTOS[isodow(f)]} ${Number(d)}/${Number(m)}` }
 const TABS = [['hoy', 'Hoy'], ['programacion', 'Programación'], ['registros', 'Registros'], ['resumen', 'Resumen del mes'], ['empleados', 'Empleados y horarios'], ['reglas', 'Reglas y feriados']]
-const REGLAS_BASE = { tolerancia_min: 10, descontar_tardanza: true, descontar_falta: true, dias_base: 30, descontar_descanso: false, descanso_divisor: 30, descontar_salida_anticipada: false }
+const REGLAS_BASE = { tolerancia_min: 10, descontar_tardanza: true, descontar_falta: true, dias_base: 30, descontar_descanso: false, descanso_divisor: 30, descontar_salida_anticipada: false, descontar_exceso_refrigerio: false }
 
 function Modal({ titulo, onClose, children, ancho = 'max-w-xl' }) {
   return (
@@ -56,6 +57,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
   const [turnos, setTurnos] = useState([])
   const [semana, setSemana] = useState(() => inicioSemana(hoyLima()))
   const [sql2, setSql2] = useState(true)
+  const [sql3, setSql3] = useState(true)
   const [celdaOcupada, setCeldaOcupada] = useState(null)
   const [sueldos, setSueldos] = useState({})
   const [modal, setModal] = useState(null)
@@ -82,7 +84,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     if (!silencioso) setCargando(true)
     const primero = `${mes}-01`, ultimo = diasDelMes(mes).at(-1)
     const [pd, ph] = rangoProg()
-    const [u, c, h, a, ah, x, r, cat, pr, tu] = await Promise.all([
+    const [u, c, h, a, ah, x, r, cat, pr, tu, pb] = await Promise.all([
       supabase.from('usuarios').select('id, nombre_completo, rol').order('nombre_completo'),
       supabase.from('asistencia_empleados').select('usuario_id, activo, tiene_pin, control_desde'),
       supabase.from('asistencia_horarios').select('*'),
@@ -92,7 +94,8 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       supabase.from('asistencia_reglas').select('*').eq('id', 1).maybeSingle(),
       supabase.from('cuentas_categorias').select('id').eq('nombre', 'Sueldos').maybeSingle(),
       supabase.from('asistencia_programacion').select('*').gte('fecha', pd).lte('fecha', ph),
-      supabase.from('asistencia_turnos').select('*').order('orden').order('hora_entrada')
+      supabase.from('asistencia_turnos').select('*').order('orden').order('hora_entrada'),
+      supabase.from('asistencia_horarios').select('refrigerio_min').limit(1)   // ¿ya existe la columna de refrigerio?
     ])
     const fallo = [u, c, h, a, ah, x, r].find((z) => z.error)
     if (fallo) {
@@ -106,6 +109,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     // La parte 2 del SQL (programación) puede no estar instalada aún: lo demás sigue funcionando
     const hayProg = !pr.error && !tu.error
     setSql2(hayProg)
+    setSql3(hayProg && !pb.error)
     setProgramacion(hayProg ? pr.data || [] : [])
     setTurnos(hayProg ? tu.data || [] : [])
     setEmps(u.data || []); setCfg(c.data || []); setHorarios(h.data || []); setAsist(a.data || [])
@@ -122,7 +126,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
   const primeraCarga = useRef(true)
   useEffect(() => { cargar(!primeraCarga.current); primeraCarga.current = false }, [cargar])
   useEffect(() => {
-    const t = setInterval(() => { if (tab === 'hoy' && !modal) cargar(true) }, 60000)
+    const t = setInterval(() => { if (['hoy', 'registros', 'resumen'].includes(tab) && !modal) cargar(true) }, 60000)
     return () => clearInterval(t)
   }, [tab, modal, cargar])
 
@@ -148,9 +152,15 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
   })), [activos, mes, hoy, cfgDe, horarios, programacion, asist, excep, reglas, sueldos]) // eslint-disable-line
 
   /* ---------------- Acciones ---------------- */
-  const abrirRegistro = (a) => {
+  const abrirRegistro = async (reg) => {
+    // El empleado pudo marcar (p. ej. el refrigerio) después de que se cargó la pantalla: se trae el registro actual
+    let a = reg
+    if (reg?.id) {
+      const { data } = await supabase.from('asistencias').select('*').eq('id', reg.id).maybeSingle()
+      if (data) a = data
+    }
     const base = a
-      ? { id: a.id, usuario_id: a.usuario_id, entrada: isoALocal(a.entrada), salida: a.salida ? isoALocal(a.salida) : '', nota: a.nota || '', estado: a.estado, salida_autorizada: !!a.salida_autorizada, entrada_programada: a.entrada_programada, salida_programada: a.salida_programada, fechaOriginal: a.fecha }
+      ? { id: a.id, usuario_id: a.usuario_id, entrada: isoALocal(a.entrada), salida: a.salida ? isoALocal(a.salida) : '', ref_ini: a.refrigerio_inicio ? isoALocal(a.refrigerio_inicio) : '', ref_fin: a.refrigerio_fin ? isoALocal(a.refrigerio_fin) : '', nota: a.nota || '', estado: a.estado, salida_autorizada: !!a.salida_autorizada, entrada_programada: a.entrada_programada, salida_programada: a.salida_programada, fechaOriginal: a.fecha }
       : { usuario_id: activos[0]?.id || emps[0]?.id || '', entrada: `${hoy}T08:00`, salida: '', nota: '' }
     setModal({ t: 'registro', d: base })
   }
@@ -162,12 +172,16 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     if (salidaISO && salidaISO < entradaISO) return notificar('La salida no puede ser antes de la entrada.', 'error')
     const fecha = partesLima(entradaISO).fecha
     const turnoDia = crearResolvedorTurnos(horariosDe(d.usuario_id), programacion.filter((x) => x.usuario_id === d.usuario_id))(fecha)
-    const prog = programarTurno(fecha, turnoDia.tipo === 'turno' ? turnoDia : null)
+    const prog = { ...programarTurno(fecha, turnoDia.tipo === 'turno' ? turnoDia : null), ...(sql3 ? { refrigerio_programado_min: turnoDia.tipo === 'turno' ? turnoDia.refrigerio_min : 0 } : {}) }
+    const refIni = sql3 && d.ref_ini ? localAISO(d.ref_ini) : null, refFin = sql3 && d.ref_fin ? localAISO(d.ref_fin) : null
+    if (refFin && !refIni) return notificar('Falta la hora de inicio del refrigerio.', 'error')
+    if (refIni && refFin && refFin < refIni) return notificar('El fin del refrigerio no puede ser antes del inicio.', 'error')
     const { data: au } = await supabase.auth.getUser()
     const fila = {
       fecha, entrada: entradaISO, salida: salidaISO, nota: d.nota.trim(),
       estado: salidaISO ? 'ok' : (d.estado === 'sin_salida' ? 'sin_salida' : 'ok'),
       ...(sql2 ? { salida_autorizada: !!d.salida_autorizada } : {}),
+      ...(sql3 ? { refrigerio_inicio: refIni, refrigerio_fin: refFin } : {}),
       corregido_por: au?.user?.id || null, corregido_en: new Date().toISOString()
     }
     let res
@@ -202,7 +216,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const dias = {}
     for (let d = 1; d <= 7; d++) {
       const h = horariosDe(u.id).find((x) => Number(x.dia_semana) === d)
-      dias[d] = h ? { on: true, e: String(h.hora_entrada).slice(0, 5), s: String(h.hora_salida).slice(0, 5) } : { on: false, e: '08:00', s: '17:00' }
+      dias[d] = h ? { on: true, e: String(h.hora_entrada).slice(0, 5), s: String(h.hora_salida).slice(0, 5), r: String(h.refrigerio_min || 0) } : { on: false, e: '08:00', s: '17:00', r: '0' }
     }
     setModal({ t: 'horario', d: { usuario_id: u.id, nombre: u.nombre_completo, dias, control_desde: cfgDe[u.id]?.control_desde || hoy } })
   }
@@ -213,7 +227,9 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       const x = d.dias[n]
       if (x.on) {
         if (!x.e || !x.s) return notificar(`Completa la hora de ${DIAS_CORTOS[n]}.`, 'error')
-        filas.push({ usuario_id: d.usuario_id, dia_semana: n, hora_entrada: x.e, hora_salida: x.s })
+        const ref = sql3 ? Math.max(0, Math.round(Number(x.r) || 0)) : 0
+        if (ref >= duracionHorarioMin({ hora_entrada: x.e, hora_salida: x.s })) return notificar(`El refrigerio de ${DIAS_CORTOS[n]} no puede ser igual o mayor que el turno.`, 'error')
+        filas.push({ usuario_id: d.usuario_id, dia_semana: n, hora_entrada: x.e, hora_salida: x.s, ...(sql3 ? { refrigerio_min: ref } : {}) })
       } else libres.push(n)
     }
     const a = await supabase.from('asistencia_empleados').upsert({ usuario_id: d.usuario_id, activo: cfgDe[d.usuario_id]?.activo ?? true, control_desde: d.control_desde || hoy }, { onConflict: 'usuario_id' })
@@ -234,7 +250,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     if (!(t >= 0) || !(b >= 1 && b <= 31)) return notificar('Revisa la tolerancia y los días base.', 'error')
     const div = Number(reglas.descanso_divisor)
     if (sql2 && !(div >= 1)) return notificar('El divisor del descanso debe ser 1 o más.', 'error')
-    const nuevas = sql2 ? { descontar_descanso: !!reglas.descontar_descanso, descanso_divisor: div, descontar_salida_anticipada: !!reglas.descontar_salida_anticipada } : {}
+    const nuevas = sql2 ? { descontar_descanso: !!reglas.descontar_descanso, descanso_divisor: div, descontar_salida_anticipada: !!reglas.descontar_salida_anticipada, ...(sql3 ? { descontar_exceso_refrigerio: !!reglas.descontar_exceso_refrigerio } : {}) } : {}
     const { error: e } = await supabase.from('asistencia_reglas').upsert({ id: 1, tolerancia_min: t, dias_base: b, descontar_tardanza: !!reglas.descontar_tardanza, descontar_falta: !!reglas.descontar_falta, ...nuevas }, { onConflict: 'id' })
     if (e) return notificar(traducir(e), 'error')
     notificar('Reglas guardadas', 'exito'); await cargar(true)
@@ -261,7 +277,8 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const mismo = hs.every((h) => h.hora_entrada === hs[0].hora_entrada && h.hora_salida === hs[0].hora_salida)
     const dias = hs.map((h) => DIAS_CORTOS[h.dia_semana]).join(' ')
     const desc = [1, 2, 3, 4, 5, 6, 7].filter((n) => !hs.some((h) => Number(h.dia_semana) === n)).map((n) => DIAS_CORTOS[n]).join(' ')
-    const base = mismo ? `${dias} · ${String(hs[0].hora_entrada).slice(0, 5)}–${String(hs[0].hora_salida).slice(0, 5)}` : `${dias} (horarios distintos)`
+    const refTxt = mismo && Number(hs[0].refrigerio_min) > 0 ? ` · refrig. ${hs[0].refrigerio_min} min` : ''
+    const base = mismo ? `${dias} · ${String(hs[0].hora_entrada).slice(0, 5)}–${String(hs[0].hora_salida).slice(0, 5)}${refTxt}` : `${dias} (horarios distintos)`
     return desc ? `${base} · Descanso: ${desc}` : base
   }
 
@@ -273,7 +290,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const pr = progDe(id).find((x) => x.fecha === fecha)
     if (!pr) return ''
     if (pr.tipo === 'descanso') return 'descanso'
-    const t = turnos.find((x) => hh(x.hora_entrada) === hh(pr.hora_entrada) && hh(x.hora_salida) === hh(pr.hora_salida))
+    const t = turnos.find((x) => hh(x.hora_entrada) === hh(pr.hora_entrada) && hh(x.hora_salida) === hh(pr.hora_salida) && (Number(x.refrigerio_min) || 0) === (Number(pr.refrigerio_min) || 0))
     return t ? `t:${t.id}` : 'x'
   }
   const claseCelda = (v) => 'w-full rounded-lg border px-1.5 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 ' +
@@ -291,7 +308,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     } else {
       const t = turnos.find((x) => `t:${x.id}` === valor)
       if (!t) { setCeldaOcupada(null); return }
-      res = await supabase.from('asistencia_programacion').upsert({ usuario_id, fecha, tipo: 'turno', turno_nombre: t.nombre, hora_entrada: t.hora_entrada, hora_salida: t.hora_salida }, { onConflict: 'usuario_id,fecha' })
+      res = await supabase.from('asistencia_programacion').upsert({ usuario_id, fecha, tipo: 'turno', turno_nombre: t.nombre, hora_entrada: t.hora_entrada, hora_salida: t.hora_salida, ...(sql3 ? { refrigerio_min: Number(t.refrigerio_min) || 0 } : {}) }, { onConflict: 'usuario_id,fecha' })
     }
     if (res.error) notificar(traducir(res.error), 'error')
     else await cargarProgramacion()
@@ -310,7 +327,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const filas = []
     for (const dest of destinosLunes) {
       for (const r of src || []) {
-        filas.push({ usuario_id: r.usuario_id, fecha: sumarDias(dest, semanaOrigen.indexOf(r.fecha)), tipo: r.tipo, turno_nombre: r.turno_nombre, hora_entrada: r.hora_entrada, hora_salida: r.hora_salida })
+        filas.push({ usuario_id: r.usuario_id, fecha: sumarDias(dest, semanaOrigen.indexOf(r.fecha)), tipo: r.tipo, turno_nombre: r.turno_nombre, hora_entrada: r.hora_entrada, hora_salida: r.hora_salida, ...(sql3 ? { refrigerio_min: r.refrigerio_min ?? 0 } : {}) })
       }
     }
     const minD = [...destinosLunes].sort()[0], maxD = sumarDias([...destinosLunes].sort().at(-1), 6)
@@ -334,9 +351,11 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
   const guardarTurno = () => guardar(async () => {
     const d = modal.d
     if (!d.nombre.trim() || !d.e || !d.s) return notificar('Completa el nombre y las horas del turno.', 'error')
-    const { error: e } = await supabase.from('asistencia_turnos').insert([{ nombre: d.nombre.trim(), hora_entrada: d.e, hora_salida: d.s, orden: turnos.length }])
+    const ref = sql3 ? Math.max(0, Math.round(Number(d.r) || 0)) : 0
+    if (ref >= duracionHorarioMin({ hora_entrada: d.e, hora_salida: d.s })) return notificar('El refrigerio no puede ser igual o mayor que el turno.', 'error')
+    const { error: e } = await supabase.from('asistencia_turnos').insert([{ nombre: d.nombre.trim(), hora_entrada: d.e, hora_salida: d.s, orden: turnos.length, ...(sql3 ? { refrigerio_min: ref } : {}) }])
     if (e) return notificar(traducir(e), 'error')
-    setModal({ t: 'turnos', d: { nombre: '', e: '08:00', s: '17:00' } }); await cargar(true)
+    setModal({ t: 'turnos', d: { nombre: '', e: '08:00', s: '17:00', r: '0' } }); await cargar(true)
   })
   const eliminarTurno = (t) => guardar(async () => {
     if (!window.confirm(`¿Eliminar el turno "${t.nombre}"? Lo ya programado no cambia.`)) return
@@ -362,7 +381,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
           <button type="button" className={btnS} onClick={() => setSemana(sumarDias(semana, 7))} aria-label="Semana siguiente">›</button>
           <button type="button" className={btnMini} onClick={() => setSemana(inicioSemana(hoy))}>Esta semana</button>
           <div className="ml-auto flex flex-wrap gap-2">
-            <button type="button" className={btnS} onClick={() => setModal({ t: 'turnos', d: { nombre: '', e: '08:00', s: '17:00' } })}>Turnos</button>
+            <button type="button" className={btnS} onClick={() => setModal({ t: 'turnos', d: { nombre: '', e: '08:00', s: '17:00', r: '0' } })}>Turnos</button>
             <button type="button" disabled={guardando} className={btnS} onClick={() => copiarSemana(sumarDias(semana, -7), [semana], 'Se reemplazará la programación de esta semana con la de la semana anterior (solo empleados con asistencia activa). ¿Continuar?')}>Copiar semana anterior</button>
             <button type="button" disabled={guardando} className={btnS} onClick={() => copiarSemana(semana, [7, 14, 21, 28].map((n) => sumarDias(semana, n)), 'Se copiará esta semana a las próximas 4 semanas y se reemplazará lo que ya estuviera programado en ellas. ¿Continuar?')}>Repetir 4 semanas</button>
             <button type="button" disabled={guardando} className={btnS} onClick={limpiarSemana}>Volver al horario base</button>
@@ -384,20 +403,20 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {activos.map((e) => {
-                const horasSemana = dias.map((f) => turnoDe(e.id, f)).filter((t) => t.tipo === 'turno').reduce((acc, t) => acc + duracionHorarioMin(t), 0)
+                const horasSemana = dias.map((f) => turnoDe(e.id, f)).filter((t) => t.tipo === 'turno').reduce((acc, t) => acc + jornadaNetaMin(t), 0)
                 return (
                   <tr key={e.id}>
                     <td className="p-3 font-semibold text-zinc-800">{e.nombre_completo}</td>
                     {dias.map((f) => {
                       const v = valorCelda(e.id, f)
-                      const base = (() => { const b = crearResolvedorTurnos(horariosDe(e.id), [])(f); return b.tipo === 'turno' ? `${b.hora_entrada}–${b.hora_salida}` : 'Descanso' })()
+                      const base = (() => { const b = crearResolvedorTurnos(horariosDe(e.id), [])(f); return b.tipo === 'turno' ? `${b.hora_entrada}–${b.hora_salida}${b.refrigerio_min > 0 ? ` · ref. ${b.refrigerio_min}` : ''}` : 'Descanso' })()
                       const pr = progDe(e.id).find((x) => x.fecha === f)
                       return (
                         <td key={f} className="p-2">
                           <select className={claseCelda(v)} value={v} disabled={celdaOcupada === `${e.id}|${f}`} onChange={(ev) => cambiarCelda(e.id, f, ev.target.value)} aria-label={`${e.nombre_completo} ${fechaCorta(f)}`}>
                             <option value="">Base · {base}</option>
                             <option value="descanso">Descanso</option>
-                            {turnos.map((t) => <option key={t.id} value={`t:${t.id}`}>{t.nombre} {hh(t.hora_entrada)}–{hh(t.hora_salida)}</option>)}
+                            {turnos.map((t) => <option key={t.id} value={`t:${t.id}`}>{t.nombre} {hh(t.hora_entrada)}–{hh(t.hora_salida)}{Number(t.refrigerio_min) > 0 ? ` · ref. ${t.refrigerio_min}` : ''}</option>)}
                             {v === 'x' && pr && <option value="x">{pr.turno_nombre || 'Personalizado'} {hh(pr.hora_entrada)}–{hh(pr.hora_salida)}</option>}
                           </select>
                         </td>
@@ -412,7 +431,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
           </table>
         </div>
         <p className="mt-3 text-xs text-zinc-500">
-          "Base" usa el horario semanal de Empleados y horarios (los días sin turno ahí son descanso). Lo que programes aquí manda sobre el base. Cada cambio se guarda al instante.
+          "Base" usa el horario semanal de Empleados y horarios (los días sin turno ahí son descanso). Lo que programes aquí manda sobre el base. Cada cambio se guarda al instante. Las horas del final descuentan el refrigerio (10:00–19:00 con 60 min = 8 h).
           Una rotación se arma programando la semana y usando "Repetir 4 semanas".
         </p>
       </>
@@ -427,19 +446,22 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       const h = crearResolvedorTurnos(horariosDe(e.id), programacion.filter((x) => x.usuario_id === e.id))(hoy)
       const tarde = ultima ? minutosTarde(ultima.entrada, ultima.entrada_programada) : 0
       let estado, tono
-      if (abiertoTurno) { estado = 'Dentro'; tono = 'ok' }
+      if (abiertoTurno) {
+        if (abiertoTurno.refrigerio_inicio && !abiertoTurno.refrigerio_fin) { estado = 'En refrigerio'; tono = 'aviso' } else { estado = 'Dentro'; tono = 'ok' }
+      }
       else if (ultima) { estado = 'Salió'; tono = 'neutro' }
       else if (h.tipo !== 'turno') { estado = 'Descanso'; tono = 'neutro' }
       else if (partesLima(new Date().toISOString()).hora >= h.hora_entrada) { estado = 'Sin marcar'; tono = 'malo' }
       else { estado = 'Aún no empieza'; tono = 'neutro' }
       const antes = ultima ? minutosAntes(ultima) : 0
-      return { e, ultima, abiertoTurno, h, tarde, antes, estado, tono }
+      const excRef = ultima ? minutosExcesoRefrigerio(ultima) : 0
+      return { e, ultima, abiertoTurno, h, tarde, antes, excRef, estado, tono }
     })
     const cuenta = (s) => filas.filter((f) => f.estado === s).length
     return (
       <>
-        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {[['Dentro', cuenta('Dentro'), 'text-emerald-700'], ['Sin marcar', cuenta('Sin marcar'), 'text-red-600'], ['Ya salieron', cuenta('Salió'), 'text-zinc-700'], ['Empleados', filas.length, 'text-zinc-700']].map(([t, n, c]) => (
+        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {[['Dentro', cuenta('Dentro'), 'text-emerald-700'], ['En refrigerio', cuenta('En refrigerio'), 'text-amber-600'], ['Sin marcar', cuenta('Sin marcar'), 'text-red-600'], ['Ya salieron', cuenta('Salió'), 'text-zinc-700'], ['Empleados', filas.length, 'text-zinc-700']].map(([t, n, c]) => (
             <div key={t} className="rounded-xl border border-zinc-200 bg-white p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">{t}</p>
               <p className={`mt-1 text-2xl font-bold tracking-tight ${c}`}>{n}</p>
@@ -452,7 +474,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
               <tr><th className={th}>Empleado</th><th className={th}>Horario de hoy</th><th className={th}>Entrada</th><th className={th}>Salida</th><th className={th}>Tardanza</th><th className={th}>Estado</th></tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
-              {filas.map(({ e, ultima, h, tarde, antes, estado, tono, abiertoTurno }) => (
+              {filas.map(({ e, ultima, h, tarde, antes, excRef, estado, tono, abiertoTurno }) => (
                 <tr key={e.id} className="hover:bg-zinc-50">
                   <td className="p-3 font-semibold text-zinc-800">{e.nombre_completo}</td>
                   <td className="p-3 text-zinc-600">{h.tipo === 'turno' ? <>{h.hora_entrada}–{h.hora_salida}{h.nombre && <span className="ml-1 text-xs text-zinc-400">{h.nombre}</span>}</> : 'Descanso'}</td>
@@ -462,6 +484,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                   <td className="p-3">
                     <Pildora tono={tono}>{estado}</Pildora>
                     {antes > reglas.tolerancia_min && <span className="ml-1"><Pildora tono="aviso">Salió {formatoMin(antes)} antes</Pildora></span>}
+                    {excRef > reglas.tolerancia_min && <span className="ml-1"><Pildora tono="aviso">Refrigerio +{formatoMin(excRef)}</Pildora></span>}
                     {abiertoTurno && abiertoTurno.fecha !== hoy && <span className="ml-1"><Pildora tono="aviso">turno de {fechaCorta(abiertoTurno.fecha)} sin cerrar</Pildora></span>}
                   </td>
                 </tr>
@@ -486,6 +509,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
               {emps.map((e) => <option key={e.id} value={e.id}>{e.nombre_completo}</option>)}
             </select>
           </Campo>
+          <button type="button" onClick={() => cargar(true)} className={btnS}>Actualizar</button>
           <button type="button" onClick={() => abrirRegistro(null)} className={`${btnP} ml-auto`}>+ Registro manual</button>
         </div>
         <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
@@ -509,6 +533,8 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                       {a.origen === 'manual' && <Pildora tono="neutro">Manual</Pildora>}{' '}
                       {minutosAntes(a) > reglas.tolerancia_min && <Pildora tono="aviso">Salió {formatoMin(minutosAntes(a))} antes</Pildora>}
                       {a.salida_autorizada && <Pildora tono="ok">Salida autorizada</Pildora>}
+                      {a.refrigerio_inicio && !a.refrigerio_fin && <Pildora tono="aviso">{a.salida ? 'Refrigerio sin terminar' : `En refrigerio desde ${horaLima(a.refrigerio_inicio)}`}</Pildora>}
+                      {refrigerioReal(a) !== null && <Pildora tono={minutosExcesoRefrigerio(a) > reglas.tolerancia_min ? 'aviso' : 'neutro'}>Refrigerio {formatoMin(refrigerioReal(a))}</Pildora>}
                       {a.nota && <span className="ml-1">{a.nota}</span>}
                     </td>
                     <td className="p-3 text-right"><button type="button" className={btnMini} onClick={() => abrirRegistro(a)}>Editar</button></td>
@@ -551,7 +577,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                   <td className="p-3 text-right font-bold tabular-nums text-red-600" title={`Faltas ${soles(r.descuentoFaltas)} + tardanzas ${soles(r.descuentoTardanza)}`}>
                     {r.descuentoTotal > 0 ? '− ' + soles(r.descuentoTotal) : '—'}
                   </td>
-                  <td className="p-3 text-right">{(r.faltas.length > 0 || r.sinSalida > 0 || r.descuentoTotal > 0) && <button type="button" className={btnMini} onClick={() => setAbierto(abierto === e.id ? null : e.id)}>{abierto === e.id ? 'Ocultar' : 'Detalle'}</button>}</td>
+                  <td className="p-3 text-right">{(r.faltas.length > 0 || r.sinSalida > 0 || r.descuentoTotal > 0 || r.refrigerioExcedido.cantidad > 0) && <button type="button" className={btnMini} onClick={() => setAbierto(abierto === e.id ? null : e.id)}>{abierto === e.id ? 'Ocultar' : 'Detalle'}</button>}</td>
                 </tr>
                 {abierto === e.id && (
                   <tr className="bg-zinc-50">
@@ -564,7 +590,11 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                           {reglas.descontar_descanso && <> · descanso {soles(r.descuentoDescanso)}</>}
                           {' '}· tardanzas {soles(r.descuentoTardanza)}
                           {reglas.descontar_salida_anticipada && <> · salida anticipada {soles(r.descuentoSalidaAnticipada)}</>}
+                          {reglas.descontar_exceso_refrigerio && <> · exceso de refrigerio {soles(r.descuentoExcesoRefrigerio)}</>}
                         </p>
+                      )}
+                      {r.refrigerioExcedido.cantidad > 0 && (
+                        <p className="mb-3 text-xs text-amber-700">Se pasó del refrigerio {r.refrigerioExcedido.cantidad} vez/veces ({formatoMin(r.refrigerioExcedido.minutosEfectivos)} en total){reglas.descontar_exceso_refrigerio ? '.' : ': solo informativo, no se descuenta.'}</p>
                       )}
                       <p className="mb-2 text-xs font-semibold text-zinc-600">Faltas sin justificar</p>
                       <div className="flex flex-wrap gap-2">
@@ -656,6 +686,13 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
               <span>Descontar salida anticipada
                 <span className="block text-xs text-zinc-500">Si se va antes de su hora, pasada la tolerancia, se descuentan los minutos. Si no lo activas, solo se avisa. Una salida autorizada nunca se descuenta.</span></span>
             </label>
+            {sql3 && (
+              <label className="mt-3 flex items-start gap-2 text-sm text-zinc-700">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" checked={!!reglas.descontar_exceso_refrigerio} onChange={(e) => setReglas({ ...reglas, descontar_exceso_refrigerio: e.target.checked })} />
+                <span>Descontar el exceso de refrigerio
+                  <span className="block text-xs text-zinc-500">Si se pasa del refrigerio programado (pasada la tolerancia), se descuentan los minutos de más. Si no lo activas, solo se muestra. El refrigerio se resta siempre de las horas trabajadas.</span></span>
+              </label>
+            )}
           </>
         )}
         <button type="button" disabled={guardando} onClick={guardarReglas} className={`${btnP} mt-5`}>Guardar reglas</button>
@@ -702,6 +739,12 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
             <Campo label="Salida (vacía = turno abierto)"><input type="datetime-local" className={inp} value={d.salida} onChange={(e) => setD('salida', e.target.value)} /></Campo>
           </div>
           <Campo label="Motivo (obligatorio)"><input className={inp} value={d.nota} placeholder="Ej: olvidó marcar la salida" onChange={(e) => setD('nota', e.target.value)} /></Campo>
+          {sql3 && (
+            <div className="grid grid-cols-2 gap-3">
+              <Campo label="Inicio de refrigerio (opcional)"><input type="datetime-local" className={inp} value={d.ref_ini || ''} onChange={(e) => setD('ref_ini', e.target.value)} /></Campo>
+              <Campo label="Fin de refrigerio (opcional)"><input type="datetime-local" className={inp} value={d.ref_fin || ''} onChange={(e) => setD('ref_fin', e.target.value)} /></Campo>
+            </div>
+          )}
           {sql2 && (
             <label className="flex items-start gap-2 text-sm text-zinc-700">
               <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" checked={!!d.salida_autorizada} onChange={(e) => setD('salida_autorizada', e.target.checked)} />
@@ -727,9 +770,14 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     )
     if (modal.t === 'horario') return (
       <Modal titulo={`Horario de ${d.nombre}`} onClose={() => setModal(null)}>
+        {sql3 && (
+          <div className="mb-1 grid grid-cols-[4.5rem_1fr_1fr_5.5rem] gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <span /><span>Entrada</span><span>Salida</span><span>Refrig. (min)</span>
+          </div>
+        )}
         <div className="space-y-2">
           {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-            <div key={n} className="grid grid-cols-[4.5rem_1fr_1fr] items-center gap-2">
+            <div key={n} className={`grid ${sql3 ? 'grid-cols-[4.5rem_1fr_1fr_5.5rem]' : 'grid-cols-[4.5rem_1fr_1fr]'} items-center gap-2`}>
               <label className="flex items-center gap-2 text-sm font-semibold text-zinc-700">
                 <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={d.dias[n].on} onChange={(e) => setD('dias', { ...d.dias, [n]: { ...d.dias[n], on: e.target.checked } })} />{DIAS_CORTOS[n]}
               </label>
@@ -737,18 +785,20 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                 <>
                   <input type="time" className={inp} value={d.dias[n].e} onChange={(e) => setD('dias', { ...d.dias, [n]: { ...d.dias[n], e: e.target.value } })} />
                   <input type="time" className={inp} value={d.dias[n].s} onChange={(e) => setD('dias', { ...d.dias, [n]: { ...d.dias[n], s: e.target.value } })} />
+                  {sql3 && <input type="number" min="0" className={inp} aria-label={`Refrigerio ${DIAS_CORTOS[n]} (minutos)`} value={d.dias[n].r} onChange={(e) => setD('dias', { ...d.dias, [n]: { ...d.dias[n], r: e.target.value } })} />}
                 </>
-              ) : <span className="col-span-2 rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-500">Descanso</span>}
+              ) : <span className={`${sql3 ? 'col-span-3' : 'col-span-2'} rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-500`}>Descanso</span>}
             </div>
           ))}
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" className={btnMini} onClick={() => { const b = d.dias[1]; const nd = {}; for (let n = 1; n <= 7; n++) nd[n] = n <= 5 ? { on: true, e: b.e, s: b.s } : d.dias[n]; setD('dias', nd) }}>Copiar el horario del lunes a lunes–viernes</button>
+          <button type="button" className={btnMini} onClick={() => { const b = d.dias[1]; const nd = {}; for (let n = 1; n <= 7; n++) nd[n] = n <= 5 ? { on: true, e: b.e, s: b.s, r: b.r } : d.dias[n]; setD('dias', nd) }}>Copiar el horario del lunes a lunes–viernes</button>
+          {sql3 && <button type="button" className={btnMini} onClick={() => { const nd = {}; for (let n = 1; n <= 7; n++) nd[n] = d.dias[n].on ? { ...d.dias[n], r: '60' } : d.dias[n]; setD('dias', nd) }}>Refrigerio de 60 min en los días de trabajo</button>}
         </div>
         <Campo label="Controlar asistencia desde" className="mt-4">
           <input type="date" className={inp} value={d.control_desde} onChange={(e) => setD('control_desde', e.target.value)} />
         </Campo>
-        <p className="mt-2 text-xs text-zinc-500">Las faltas solo se cuentan desde esa fecha. Los días sin marcar son días de descanso. Este es el horario base; para rotaciones usa la pestaña Programación. Un horario puede cruzar la medianoche (ej: 22:00 a 06:00).</p>
+        <p className="mt-2 text-xs text-zinc-500">Las faltas solo se cuentan desde esa fecha. Los días sin marcar son días de descanso. El refrigerio (tiempo intermedio que no cuenta como trabajado) déjalo en 0 si es medio tiempo. Este es el horario base; para rotaciones usa la pestaña Programación. Un horario puede cruzar la medianoche (ej: 22:00 a 06:00).</p>
         <div className="mt-5 flex justify-end gap-2"><button type="button" className={btnS} onClick={() => setModal(null)}>Cancelar</button><button type="button" disabled={guardando} className={btnP} onClick={guardarHorario}>Guardar horario</button></div>
       </Modal>
     )
@@ -758,18 +808,19 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
         <ul className="mb-4 divide-y divide-zinc-100 text-sm">
           {turnos.map((t) => (
             <li key={t.id} className="flex items-center justify-between py-2">
-              <span><b className="text-zinc-800">{t.nombre}</b> <span className="text-zinc-500">{String(t.hora_entrada).slice(0, 5)}–{String(t.hora_salida).slice(0, 5)}</span></span>
+              <span><b className="text-zinc-800">{t.nombre}</b> <span className="text-zinc-500">{String(t.hora_entrada).slice(0, 5)}–{String(t.hora_salida).slice(0, 5)}{Number(t.refrigerio_min) > 0 && ` · refrigerio ${t.refrigerio_min} min`}</span></span>
               <button type="button" className="text-xs font-semibold text-red-600 hover:underline" onClick={() => eliminarTurno(t)}>Eliminar</button>
             </li>
           ))}
           {!turnos.length && <li className="py-4 text-center text-zinc-400">Aún no hay turnos. Crea el primero abajo.</li>}
         </ul>
-        <div className="grid grid-cols-[1fr_6.5rem_6.5rem] items-end gap-2">
+        <div className={`grid ${sql3 ? 'grid-cols-[1fr_6rem_6rem_6rem]' : 'grid-cols-[1fr_6.5rem_6.5rem]'} items-end gap-2`}>
           <Campo label="Nombre"><input className={inp} value={d.nombre} placeholder="Mañana" onChange={(e) => setD('nombre', e.target.value)} /></Campo>
           <Campo label="Entrada"><input type="time" className={inp} value={d.e} onChange={(e) => setD('e', e.target.value)} /></Campo>
           <Campo label="Salida"><input type="time" className={inp} value={d.s} onChange={(e) => setD('s', e.target.value)} /></Campo>
+          {sql3 && <Campo label="Refrig. (min)"><input type="number" min="0" className={inp} value={d.r} onChange={(e) => setD('r', e.target.value)} /></Campo>}
         </div>
-        <p className="mt-2 text-xs text-zinc-500">Un turno puede cruzar la medianoche (ej: 22:00 a 06:00).</p>
+        <p className="mt-2 text-xs text-zinc-500">Un turno puede cruzar la medianoche (ej: 22:00 a 06:00). El refrigerio no cuenta como hora trabajada: déjalo en 0 para medio tiempo.</p>
         <div className="mt-4 flex justify-end gap-2"><button type="button" className={btnS} onClick={() => setModal(null)}>Cerrar</button><button type="button" disabled={guardando} className={btnP} onClick={guardarTurno}>Agregar turno</button></div>
       </Modal>
     )

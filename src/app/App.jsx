@@ -1,204 +1,34 @@
 import { useState, useEffect, useRef } from 'react'
-import { createClient } from '@supabase/supabase-js'
 import { LogOut, Lock, LayoutDashboard, Wallet, BarChart3, Package, Users, Globe, Briefcase, Search, X, ShoppingCart, UserRound, ArrowDownToLine, Plus, CheckCircle2, XCircle, AlertTriangle, PartyPopper, SearchCheck, Coins, LockKeyhole, Sun, Moon, ReceiptText, TrendingUp, Flame, Snowflake, Settings2, Pencil, Eye, CreditCard, Calculator, ShieldCheck, Landmark, Truck, Clock, PackagePlus } from 'lucide-react'
 import { supabase } from "@/services/supabase";
+import { supabaseAuth, crearClienteTemporal, verificarPassword } from '@/services/supabaseAuth'
+import { soles, fechaLocal } from '@/shared/lib/formatters'
+import { claseInputModal, claseSelectFiltro, claseCampo } from '@/shared/ui/estilos'
+import { etiquetaPago, resumirVentasTurno } from '@/features/caja/utils/resumenesCaja'
+import { calcularCajaTurno } from '@/features/caja/services/cajaService'
+import { RANGOS_REPORTE, inicioRango, resumirTopProductos } from '@/features/reportes/utils/reportes'
+import { buscarProductos } from '@/features/productos/utils/busquedaProductos'
 import SpecsEditor, { cargarFicha, guardarFicha } from '../features/productos/components/SpecsEditor'
 import EscanerCodigo from '../features/productos/components/EscanerCodigo'
 import SelectorImagen, { subirImagen } from '../features/productos/components/SelectorImagen'
 import AdminWeb from '../features/admin/components/AdminWeb'
 import AdminCuentas from '../features/admin/components/AdminCuentas'
 import GestorListas from '../features/productos/components/GestorListas'
-import StockLocales from '../features/inventario//components/StockLocales'
+import StockLocales from '../features/inventario/components/StockLocales'
 import TrasladosPorRecibir from '../features/inventario/components/TrasladosPorRecibir'
 import Despachos from '../features/inventario/components/Despachos'
 import IngresosStock from '../features/inventario/components/IngresosStock'
-import CajaFuerte from '../features/caja/components/CajaFuerte'
-import AsistenciaAdmin from '../features/asistencia/componets/AsistenciaAdmin'
-import AsistenciaMarcador from '../features/asistencia/componets/AsistenciaMarcador'
+import CajaFuerteView from '@/features/cajafuerte/components/CajaFuerteView'
+import AsistenciaAdmin from '../features/asistencia/components/AsistenciaAdmin'
+import AsistenciaMarcador from '../features/asistencia/components/AsistenciaMarcador'
 import '../styles/dark.css'
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-
-// Cliente aparte y sin persistencia: sirve para validar contraseñas (admin / cajero)
-// sin tocar la sesión activa del cajero.
-const supabaseAuth = createClient(supabaseUrl, supabaseAnonKey, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-    storageKey: 'valkat-auth-verificacion'
-  }
-})
-
-const soles = (n) => 'S/ ' + Number(n || 0).toFixed(2)
-
-// Las columnas "timestamp without time zone" guardan hora UTC sin zona; se interpretan como UTC
-const fechaLocal = (f) => {
-  if (!f) return null
-  return new Date(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(f) ? f : f + 'Z')
-}
-
-const etiquetaPago = (v) => {
-  if (v.medio_pago === 'Mixto' && v.monto_efectivo != null) {
-    return `Mixto (Efec. ${soles(v.monto_efectivo)} + Yape ${soles(Number(v.total) - Number(v.monto_efectivo))})`
-  }
-  return v.medio_pago
-}
-
-// Totales por medio de pago, descuentos y ranking de productos de un turno
-const resumirVentasTurno = (ventas) => {
-  const r = { cantidad: ventas.length, total: 0, efectivo: 0, yape: 0, tarjeta: 0, mixtoSinDesglose: 0, descuento: 0, productos: [] }
-  const porProducto = {}
-
-  ventas.forEach(v => {
-    const total = Number(v.total)
-    const tieneEfectivo = v.monto_efectivo !== null && v.monto_efectivo !== undefined
-    r.total += total
-
-    if (v.medio_pago === 'Efectivo') {
-      r.efectivo += tieneEfectivo ? Number(v.monto_efectivo) : total
-    } else if (v.medio_pago === 'Yape / Plin') {
-      r.yape += total
-    } else if (v.medio_pago === 'Tarjeta POS') {
-      r.tarjeta += total
-    } else if (v.medio_pago === 'Mixto') {
-      if (tieneEfectivo) {
-        r.efectivo += Number(v.monto_efectivo)
-        r.yape += total - Number(v.monto_efectivo)
-      } else {
-        r.mixtoSinDesglose += total
-      }
-    }
-
-    const detalle = v.detalle_ventas || []
-    const bruto = detalle.reduce((a, d) => a + Number(d.subtotal), 0)
-    r.descuento += Math.max(0, bruto - total)
-
-    detalle.forEach(d => {
-      const nombre = d.productos?.nombre || 'Producto eliminado'
-      const marca = d.productos?.marca || ''
-      const clave = nombre + '|' + marca
-      if (!porProducto[clave]) porProducto[clave] = { nombre, marca, cantidad: 0, importe: 0 }
-      porProducto[clave].cantidad += Number(d.cantidad)
-      porProducto[clave].importe += Number(d.subtotal)
-    })
-  })
-
-  r.productos = Object.values(porProducto).sort((a, b) => b.cantidad - a.cantidad)
-  return r
-}
-
-const RANGOS_REPORTE = [
-  { id: 'hoy', etiqueta: 'Hoy', dias: 0 },
-  { id: '7', etiqueta: 'Últimos 7 días', dias: 6 },
-  { id: '30', etiqueta: 'Últimos 30 días', dias: 29 },
-  { id: 'todo', etiqueta: 'Todo el historial', dias: null }
+// Roles que se pueden asignar a un empleado
+const ROLES_USUARIO = [
+  { valor: 'cajero', etiqueta: 'Cajero' },
+  { valor: 'admin', etiqueta: 'Administrador' },
+  { valor: 'kiosko', etiqueta: 'Marcador / Kiosko' }
 ]
-
-// Fecha de inicio del rango en el mismo formato de la BD (UTC sin zona)
-const inicioRango = (dias) => {
-  if (dias === null) return null
-  const d = new Date()
-  d.setHours(0, 0, 0, 0)
-  d.setDate(d.getDate() - dias)
-  return d.toISOString().slice(0, 19)
-}
-
-// Ranking de productos y categorías a partir de filas de detalle_ventas
-const resumirTopProductos = (filas) => {
-  const porProducto = {}
-  const porCategoria = {}
-  const idsVendidos = new Set()
-  let totalUnidades = 0
-  let totalImporte = 0
-
-  filas.forEach(d => {
-    if (d.productos?.id) idsVendidos.add(d.productos.id)
-    const nombre = d.productos?.nombre || 'Producto eliminado'
-    const marca = d.productos?.marca || ''
-    const tipo = d.productos?.tipo || 'Sin categoría'
-    const cantidad = Number(d.cantidad)
-    const importe = Number(d.subtotal)
-    const clave = nombre + '|' + marca
-
-    if (!porProducto[clave]) porProducto[clave] = { nombre, marca, tipo, cantidad: 0, importe: 0 }
-    porProducto[clave].cantidad += cantidad
-    porProducto[clave].importe += importe
-
-    if (!porCategoria[tipo]) porCategoria[tipo] = { tipo, cantidad: 0, importe: 0 }
-    porCategoria[tipo].cantidad += cantidad
-    porCategoria[tipo].importe += importe
-
-    totalUnidades += cantidad
-    totalImporte += importe
-  })
-
-  return {
-    productos: Object.values(porProducto).sort((a, b) => b.cantidad - a.cantidad || b.importe - a.importe),
-    categorias: Object.values(porCategoria).sort((a, b) => b.cantidad - a.cantidad),
-    totalUnidades,
-    totalImporte,
-    idsVendidos
-  }
-}
-
-const claseInputModal = 'w-full px-3.5 py-2.5 bg-white border border-zinc-200 rounded-lg text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-const claseSelectFiltro = 'px-3 py-2 border border-zinc-200 rounded-lg text-sm bg-white text-zinc-700 font-medium focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-const claseCampo = 'w-full px-3.5 py-2.5 bg-white border border-zinc-200 rounded-lg text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-
-// Efectivo que realmente entró a la caja física con estas ventas
-const efectivoDeVentas = (filas) => (filas || []).reduce((acc, v) => acc + (
-  v.monto_efectivo != null
-    ? Number(v.monto_efectivo)
-    : (v.medio_pago === 'Efectivo' ? Number(v.total) : 0)
-), 0)
-
-// Efectivo disponible en un turno: sencillo + ventas en efectivo + cobros - retiros.
-// "cliente" permite consultar con la sesión del admin (supabaseAuth) o la actual (supabase).
-const calcularCajaTurno = async (cliente, turno) => {
-  const [ventasRes, retirosRes, cobrosRes] = await Promise.all([
-    cliente.from('ventas').select('total, medio_pago, monto_efectivo').eq('caja_turno_id', turno.id),
-    cliente.from('retiros_caja').select('monto').eq('caja_turno_id', turno.id),
-    // cobros en efectivo de pedidos que entraron a esta caja (si falla, se asume 0)
-    cliente.from('pedido_pagos').select('monto').eq('caja_turno_id', turno.id).eq('medio', 'efectivo').neq('estado', 'rechazado')
-  ])
-  if (ventasRes.error) throw ventasRes.error
-  if (retirosRes.error) throw retirosRes.error
-  const ventasEfectivo = efectivoDeVentas(ventasRes.data)
-  const retiros = (retirosRes.data || []).reduce((acc, r) => acc + Number(r.monto), 0)
-  const cobros = cobrosRes.error ? 0 : (cobrosRes.data || []).reduce((acc, r) => acc + Number(r.monto), 0)
-  return { ventasEfectivo, cobros, retiros, disponible: Number(turno.monto_apertura) + ventasEfectivo + cobros - retiros }
-}
-
-// Emojis solo para las categorías de siempre; las nuevas salen con 📁
-const EMOJI_CATEGORIA = {
-  'Cámaras': '📷', 'NVR / Grabadores': '🖥️', 'Almacenamiento': '💾', 'Networking': '🌐',
-  'Accesorios': '🔌', 'Soportes y Paneles': '🛠️', 'Cámara Foco': '💡',
-}
-
-// ---------- Búsqueda de productos (sin tildes, varias palabras, apodos, código de barras y ficha) ----------
-const quitaTildes = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-
-function buscarProductos(lista, fichas, texto) {
-  const tokens = quitaTildes(texto).split(/[\s,]+/).filter(Boolean)
-  if (!tokens.length) return lista
-  const res = []
-  for (const p of lista) {
-    const f = fichas[p.id]
-    const specs = f?.especificaciones ? Object.entries(f.especificaciones).map(([k, v]) => `${k} ${v}`).join(' ') : ''
-    const principal = quitaTildes(`${p.nombre} ${p.marca || ''}`)
-    const otros = quitaTildes(`${p.tipo || ''} ${f?.apodos || ''} ${f?.codigo_barras || ''} ${specs}`)
-    let puntos = 0, ok = true
-    for (const t of tokens) {
-      if (principal.includes(t)) puntos += (principal.startsWith(t) || principal.includes(' ' + t)) ? 3 : 2
-      else if (otros.includes(t)) puntos += 1
-      else { ok = false; break }
-    }
-    if (ok) res.push({ p, puntos })
-  }
-  return res.sort((a, b) => b.puntos - a.puntos).map(x => x.p)
-}
 
 // Miniatura del producto: muestra la foto o un recuadro punteado si aún no tiene imagen
 function MiniFoto({ url, nombre, tam = 'w-12 h-12', onClick }) {
@@ -270,6 +100,8 @@ function App() {
   const [nuevoEmail, setNuevoEmail] = useState('')
   const [nuevoPasswordCrear, setNuevoPasswordCrear] = useState('')
   const [nuevoRol, setNuevoRol] = useState('cajero')
+  const [localesLista, setLocalesLista] = useState([])
+  const [nuevoLocal, setNuevoLocal] = useState('')
 
   // Estados de Caja y Ventas (Cajero)
   const [turnoAbierto, setTurnoAbierto] = useState(null)
@@ -771,14 +603,35 @@ function App() {
   }
 
   const cargarUsuarios = async () => {
-    const { data } = await supabase.from('usuarios').select('*').order('created_at', { ascending: false })
+    const [{ data }, { data: locs }] = await Promise.all([
+      supabase.from('usuarios').select('*').order('created_at', { ascending: false }),
+      supabase.from('locales').select('id, nombre, tipo, tiene_caja, es_principal').eq('activo', true)
+        .order('es_principal', { ascending: false }).order('nombre')
+    ])
     if (data) setListaUsuarios(data)
+    if (locs) {
+      setLocalesLista(locs)
+      setNuevoLocal((actual) => actual || locs[0]?.id || '')
+    }
   }
 
-  const cambiarRolUsuario = async (id, rolActual) => {
-    const nuevoRol = rolActual === 'admin' ? 'cajero' : 'admin'
+  // Cada empleado pertenece a UN local (tienda, almacén…): ahí abre su caja y recibe los traslados
+  const cambiarLocalUsuario = async (id, localId) => {
+    if (!localId) return
+    const { error } = await supabase.from('usuarios').update({ local_id: localId }).eq('id', id)
+    if (error) notificar('No se pudo cambiar el local: ' + error.message)
+    else notificar('Local actualizado. El cambio aplica desde su próximo turno.')
+    cargarUsuarios()
+  }
+
+  const cambiarRolUsuario = async (id, nuevoRol) => {
+    if (!ROLES_USUARIO.some((r) => r.valor === nuevoRol)) return
+    if (id === session?.user?.id) return notificar('No puedes cambiar tu propio rango.', 'aviso')
+    if (nuevoRol === 'admin' && !window.confirm('¿Dar acceso de administrador a este usuario?')) return
     const { error } = await supabase.from('usuarios').update({ rol: nuevoRol }).eq('id', id)
-    if (!error) cargarUsuarios()
+    if (error) notificar('Error: no se pudo cambiar el rango. ' + error.message)
+    else notificar('Rango actualizado con éxito.')
+    cargarUsuarios()
   }
 
   const crearNuevoUsuario = async (e) => {
@@ -786,9 +639,7 @@ function App() {
     if (nuevoPasswordCrear.length < 6) return notificar('La contraseña temporal debe tener al menos 6 caracteres.')
     setCargando(true)
 
-    const supabaseSecundario = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
-    })
+    const supabaseSecundario = crearClienteTemporal()
 
     const { data: authData, error: authError } = await supabaseSecundario.auth.signUp({
       email: nuevoEmail,
@@ -807,7 +658,8 @@ function App() {
         nombre_completo: nuevoNombre,
         email: nuevoEmail,
         rol: nuevoRol,
-        debe_cambiar_password: true
+        debe_cambiar_password: true,
+        ...(nuevoLocal ? { local_id: nuevoLocal } : {})
       }])
 
       if (dbError) {
@@ -926,12 +778,16 @@ function App() {
 
   const abrirCajaTurno = async (e) => {
     e.preventDefault()
+    const montoInicial = parseFloat(montoApertura)
+    if (Number.isNaN(montoInicial) || montoInicial < 0) {
+      return notificar('Ingresa el efectivo contado al abrir (0 o más).', 'aviso')
+    }
     setCargando(true)
 
     const { data, error } = await supabase
       .from('caja_turnos')
       .insert([{
-        monto_apertura: parseFloat(montoApertura),
+        monto_apertura: montoInicial,
         usuario_id: session.user.id,
         estado: 'Abierta',
         ...(notaApertura.trim() ? { nota_apertura: notaApertura.trim() } : {})
@@ -1257,15 +1113,15 @@ function App() {
   // --- CIERRE DE CAJA CALCULANDO EL MONTO ESPERADO ---
   const confirmarCierreCaja = async (e) => {
     e.preventDefault()
+    const efectivoContado = parseFloat(efectivoRealCaja)
+    if (Number.isNaN(efectivoContado) || efectivoContado < 0) {
+      return notificar('Ingresa el efectivo contado en caja (0 o más).', 'aviso')
+    }
     setCargando(true)
 
-    const { error: authError } = await supabaseAuth.auth.signInWithPassword({
-      email: session.user.email,
-      password: passwordCierre
-    })
-    await supabaseAuth.auth.signOut()
+    const passwordCorrecta = await verificarPassword(session.user.email, passwordCierre)
 
-    if (authError) {
+    if (!passwordCorrecta) {
       notificar('Contraseña incorrecta. No se puede cerrar la caja.')
       setCargando(false)
       return
@@ -1275,7 +1131,7 @@ function App() {
       // El cierre se calcula y se guarda en el SERVIDOR: el navegador ya no decide cuánto se esperaba.
       const { data: cierre, error: dbError } = await supabase.rpc('cerrar_turno_caja', {
         p_turno: turnoAbierto.id,
-        p_efectivo_real: parseFloat(efectivoRealCaja)
+        p_efectivo_real: efectivoContado
       })
       if (dbError) throw dbError
 
@@ -1665,9 +1521,8 @@ function App() {
         )}
 
         {vistaAdmin === 'cajafuerte' && (
-          <CajaFuerte
+          <CajaFuerteView
             enPagina
-            supabase={supabase}
             onCerrar={() => setVistaAdmin('dashboard')}
           />
         )}
@@ -2300,16 +2155,20 @@ function App() {
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 mb-1.5">Rol</label>
                     <select value={nuevoRol} onChange={(e) => setNuevoRol(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm">
-                      <option value="cajero">Cajero</option>
-                      <option value="admin">Administrador</option>
-                      <option value="kiosko">Marcador / Kiosko</option>
+                      {ROLES_USUARIO.map((r) => <option key={r.valor} value={r.valor}>{r.etiqueta}</option>)}
                     </select>
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-xs font-medium text-zinc-600 mb-1.5">Contraseña Temporal</label>
                     <input type="password" required value={nuevoPasswordCrear} onChange={(e) => setNuevoPasswordCrear(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm" placeholder="Min. 6 caracteres" />
                   </div>
-                  <div className="md:col-span-3 flex justify-end">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-600 mb-1.5">Local</label>
+                    <select value={nuevoLocal} onChange={(e) => setNuevoLocal(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white text-sm">
+                      {localesLista.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                    </select>
+                  </div>
+                  <div className="md:col-span-2 flex justify-end">
                     <button type="submit" disabled={cargando} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-6 rounded-lg transition text-sm">
                       {cargando ? 'Guardando...' : 'Guardar Empleado'}
                     </button>
@@ -2325,7 +2184,8 @@ function App() {
                     <th className="p-4 font-semibold">Nombre Completo</th>
                     <th className="p-4 font-semibold">Correo</th>
                     <th className="p-4 font-semibold">Rango</th>
-                    <th className="p-4 font-semibold">Acciones</th>
+                    <th className="p-4 font-semibold">Local</th>
+                    <th className="p-4 font-semibold">Cambiar rango</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 text-sm">
@@ -2334,14 +2194,24 @@ function App() {
                       <td className="p-4 font-medium text-zinc-800">{usuario.nombre_completo}</td>
                       <td className="p-4 text-zinc-500">{usuario.email}</td>
                       <td className="p-4">
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${usuario.rol === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${usuario.rol === 'admin' ? 'bg-purple-100 text-purple-700' : usuario.rol === 'kiosko' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
                           {usuario.rol.toUpperCase()}
                         </span>
                       </td>
                       <td className="p-4">
-                        <button onClick={() => cambiarRolUsuario(usuario.id, usuario.rol)} className="text-sm bg-zinc-100 hover:bg-zinc-200 text-zinc-700 px-3 py-1 rounded transition">
-                          Cambiar Rango
-                        </button>
+                        <select value={usuario.local_id || ''} onChange={(e) => cambiarLocalUsuario(usuario.id, e.target.value)}
+                          className="px-2 py-1 border rounded-lg bg-white text-sm" title={usuario.rol === 'admin' ? 'Un administrador trabaja en todos los locales' : 'Local donde abre su caja y recibe traslados'}>
+                          {!usuario.local_id && <option value="">Sin local</option>}
+                          {localesLista.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                        </select>
+                      </td>
+                      <td className="p-4">
+                        <select value={usuario.rol} onChange={(e) => cambiarRolUsuario(usuario.id, e.target.value)}
+                          disabled={usuario.id === session?.user?.id}
+                          title={usuario.id === session?.user?.id ? 'No puedes cambiar tu propio rango' : 'Cambiar rango'}
+                          className="px-2 py-1 border rounded-lg bg-white text-sm disabled:opacity-50">
+                          {ROLES_USUARIO.map((r) => <option key={r.valor} value={r.valor}>{r.etiqueta}</option>)}
+                        </select>
                       </td>
                     </tr>
                   ))}

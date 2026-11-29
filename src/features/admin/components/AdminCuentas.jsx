@@ -665,7 +665,8 @@ export default function AdminCuentas({ onVolver, notificar }) {
                     <p className="mt-1 text-zinc-700">Descuento sugerido: <b className="text-red-600">{soles(d.asis.descuentoTotal)}</b>
                       <span className="text-xs text-zinc-500"> (faltas {soles(d.asis.descuentoFaltas)}
                         {d.asis.descuentoDescanso > 0 && <> + descanso {soles(d.asis.descuentoDescanso)}</>} + tardanzas {soles(d.asis.descuentoTardanza)}
-                        {d.asis.descuentoSalidaAnticipada > 0 && <> + salida anticipada {soles(d.asis.descuentoSalidaAnticipada)}</>})</span></p>
+                        {d.asis.descuentoSalidaAnticipada > 0 && <> + salida anticipada {soles(d.asis.descuentoSalidaAnticipada)}</>}
+                        {d.asis.descuentoExcesoRefrigerio > 0 && <> + exceso de refrigerio {soles(d.asis.descuentoExcesoRefrigerio)}</>})</span></p>
                     {Math.abs(Number(o.descuento || 0) - d.asis.descuentoTotal) <= 0.009
                       ? <p className="mt-1 text-xs text-emerald-700">Ya está aplicado en esta cuenta.</p>
                       : (

@@ -1,7 +1,7 @@
 // src/AsistenciaAdmin.jsx
 // Pantalla del administrador: asistencia de hoy, registros, resumen mensual, empleados/horarios y reglas.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Clock, Monitor, X, TriangleAlert } from 'lucide-react'
+import { Clock, Monitor, X, TriangleAlert, ChevronLeft, ChevronRight } from 'lucide-react'
 import { supabase } from "@/services/supabase";
 import {
   DIAS_CORTOS, calcularMes, crearResolvedorTurnos, diasDeSemana, diasDelMes, duracionHorarioMin, formatoMin, horaLima, hoyLima,
@@ -9,13 +9,14 @@ import {
   partesLima, programarTurno, refrigerioReal, sumarDias
 } from '../utils/asistenciaCalculos'
 
-const inp = 'w-full px-3.5 py-2 border border-zinc-200 rounded-lg text-sm text-zinc-900 bg-white placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400 transition'
-const lbl = 'block text-xs font-semibold text-zinc-600 mb-1'
-const btnP = 'bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-4 rounded-lg transition text-sm shadow-sm disabled:opacity-50'
-const btnS = 'bg-white hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-semibold py-2 px-4 rounded-lg transition text-sm'
-const btnMini = 'rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100'
-const th = 'p-3 font-semibold'
+const inp = 'w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm text-zinc-900 bg-white placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition disabled:bg-zinc-50 disabled:text-zinc-500'
+const lbl = 'block text-xs font-medium text-zinc-600 mb-1'
+const btnP = 'inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-3.5 rounded-lg transition text-sm shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50'
+const btnS = 'inline-flex items-center justify-center gap-1.5 bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-700 font-semibold py-2 px-3.5 rounded-lg transition text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50'
+const btnMini = 'rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400'
+const th = 'px-4 py-3 font-medium'
 const soles = (n) => 'S/ ' + Number(n || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const iniciales = (n) => (n || '?').trim().split(/\s+/).slice(0, 2).map((p) => p[0]).join('').toUpperCase()
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
 const mesLargo = (m) => `${MESES[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
 const fechaCorta = (f) => { const [, m, d] = f.split('-'); return `${DIAS_CORTOS[isodow(f)]} ${Number(d)}/${Number(m)}` }
@@ -26,9 +27,9 @@ function Modal({ titulo, onClose, children, ancho = 'max-w-xl' }) {
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4" onClick={onClose}>
       <div className={`my-4 w-full ${ancho} rounded-xl bg-white p-6 shadow-xl`} onClick={(e) => e.stopPropagation()}>
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-lg font-bold text-zinc-800">{titulo}</h3>
-          <button type="button" onClick={onClose} aria-label="Cerrar" className="text-zinc-400 hover:text-zinc-700"><X className="h-5 w-5" /></button>
+        <div className="mb-5 flex items-center justify-between border-b border-zinc-200 pb-3">
+          <h3 className="text-lg font-semibold text-zinc-900">{titulo}</h3>
+          <button type="button" onClick={onClose} aria-label="Cerrar" className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"><X className="h-5 w-5" /></button>
         </div>
         {children}
       </div>
@@ -37,9 +38,19 @@ function Modal({ titulo, onClose, children, ancho = 'max-w-xl' }) {
 }
 const Campo = ({ label, children, className = '' }) => <div className={className}><label className={lbl}>{label}</label>{children}</div>
 const Pildora = ({ tono, children }) => {
-  const c = { ok: 'bg-emerald-50 text-emerald-700 border-emerald-200', aviso: 'bg-amber-50 text-amber-700 border-amber-200', malo: 'bg-red-50 text-red-700 border-red-200', neutro: 'bg-zinc-100 text-zinc-600 border-zinc-200' }[tono]
-  return <span className={`inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold ${c}`}>{children}</span>
+  const c = { ok: 'bg-emerald-50 text-emerald-700 ring-emerald-200', aviso: 'bg-amber-50 text-amber-800 ring-amber-200', malo: 'bg-red-50 text-red-700 ring-red-200', neutro: 'bg-zinc-100 text-zinc-600 ring-zinc-200' }[tono] || 'bg-zinc-100 text-zinc-600 ring-zinc-200'
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${c}`}>{children}</span>
 }
+// Nombre con avatar de iniciales (igual que en el marcador)
+const Persona = ({ nombre, sub }) => (
+  <span className="flex items-center gap-3">
+    <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white">{iniciales(nombre)}</span>
+    <span className="min-w-0">
+      <span className="block truncate font-medium text-zinc-900">{nombre}</span>
+      {sub && <span className="block text-xs capitalize text-zinc-500">{sub}</span>}
+    </span>
+  </span>
+)
 
 export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador }) {
   const [tab, setTab] = useState('hoy')
@@ -293,7 +304,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const t = turnos.find((x) => hh(x.hora_entrada) === hh(pr.hora_entrada) && hh(x.hora_salida) === hh(pr.hora_salida) && (Number(x.refrigerio_min) || 0) === (Number(pr.refrigerio_min) || 0))
     return t ? `t:${t.id}` : 'x'
   }
-  const claseCelda = (v) => 'w-full rounded-lg border px-1.5 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 ' +
+  const claseCelda = (v) => 'w-full rounded-lg border px-1.5 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-emerald-600/20 disabled:opacity-50 ' +
     (v === 'descanso' ? 'border-zinc-200 bg-zinc-100 text-zinc-500' : v !== '' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-zinc-200 bg-white text-zinc-600')
 
   const cambiarCelda = async (usuario_id, fecha, valor) => {
@@ -376,9 +387,9 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     return (
       <>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <button type="button" className={btnS} onClick={() => setSemana(sumarDias(semana, -7))} aria-label="Semana anterior">‹</button>
-          <div className="min-w-[13rem] text-center text-sm font-semibold text-zinc-800">{fechaCorta(dias[0])} – {fechaCorta(dias[6])}</div>
-          <button type="button" className={btnS} onClick={() => setSemana(sumarDias(semana, 7))} aria-label="Semana siguiente">›</button>
+          <button type="button" className={btnS} onClick={() => setSemana(sumarDias(semana, -7))} aria-label="Semana anterior"><ChevronLeft className="h-4 w-4" /></button>
+          <div className="min-w-[13rem] text-center text-sm font-semibold tabular-nums text-zinc-900">{fechaCorta(dias[0])} – {fechaCorta(dias[6])}</div>
+          <button type="button" className={btnS} onClick={() => setSemana(sumarDias(semana, 7))} aria-label="Semana siguiente"><ChevronRight className="h-4 w-4" /></button>
           <button type="button" className={btnMini} onClick={() => setSemana(inicioSemana(hoy))}>Esta semana</button>
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={btnS} onClick={() => setModal({ t: 'turnos', d: { nombre: '', e: '08:00', s: '17:00', r: '0' } })}>Turnos</button>
@@ -389,7 +400,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
         </div>
         <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
           <table className="w-full min-w-[960px] text-left text-sm">
-            <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] uppercase tracking-wider text-zinc-500">
+            <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
               <tr>
                 <th className={th}>Empleado</th>
                 {dias.map((f) => (
@@ -406,7 +417,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                 const horasSemana = dias.map((f) => turnoDe(e.id, f)).filter((t) => t.tipo === 'turno').reduce((acc, t) => acc + jornadaNetaMin(t), 0)
                 return (
                   <tr key={e.id}>
-                    <td className="p-3 font-semibold text-zinc-800">{e.nombre_completo}</td>
+                    <td className="px-4 py-3"><Persona nombre={e.nombre_completo} /></td>
                     {dias.map((f) => {
                       const v = valorCelda(e.id, f)
                       const base = (() => { const b = crearResolvedorTurnos(horariosDe(e.id), [])(f); return b.tipo === 'turno' ? `${b.hora_entrada}–${b.hora_salida}${b.refrigerio_min > 0 ? ` · ref. ${b.refrigerio_min}` : ''}` : 'Descanso' })()
@@ -422,11 +433,11 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                         </td>
                       )
                     })}
-                    <td className="p-3 text-right text-xs font-semibold tabular-nums text-zinc-600">{formatoMin(horasSemana)}</td>
+                    <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums text-zinc-600">{formatoMin(horasSemana)}</td>
                   </tr>
                 )
               })}
-              {!activos.length && <tr><td colSpan="9" className="p-8 text-center text-zinc-400">Aún no hay empleados con asistencia activa. Ve a "Empleados y horarios".</td></tr>}
+              {!activos.length && <tr><td colSpan="9" className="px-4 py-10 text-center text-zinc-500">Aún no hay empleados con asistencia activa. Ve a "Empleados y horarios".</td></tr>}
             </tbody>
           </table>
         </div>
@@ -460,28 +471,28 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     const cuenta = (s) => filas.filter((f) => f.estado === s).length
     return (
       <>
-        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 sm:grid-cols-5">
           {[['Dentro', cuenta('Dentro'), 'text-emerald-700'], ['En refrigerio', cuenta('En refrigerio'), 'text-amber-600'], ['Sin marcar', cuenta('Sin marcar'), 'text-red-600'], ['Ya salieron', cuenta('Salió'), 'text-zinc-700'], ['Empleados', filas.length, 'text-zinc-700']].map(([t, n, c]) => (
-            <div key={t} className="rounded-xl border border-zinc-200 bg-white p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">{t}</p>
-              <p className={`mt-1 text-2xl font-bold tracking-tight ${c}`}>{n}</p>
+            <div key={t} className="bg-white px-4 py-3">
+              <p className="text-xs text-zinc-500">{t}</p>
+              <p className={`mt-0.5 text-2xl font-semibold tabular-nums ${c}`}>{n}</p>
             </div>
           ))}
         </div>
         <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] uppercase tracking-wider text-zinc-500">
+            <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
               <tr><th className={th}>Empleado</th><th className={th}>Horario de hoy</th><th className={th}>Entrada</th><th className={th}>Salida</th><th className={th}>Tardanza</th><th className={th}>Estado</th></tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {filas.map(({ e, ultima, h, tarde, antes, excRef, estado, tono, abiertoTurno }) => (
-                <tr key={e.id} className="hover:bg-zinc-50">
-                  <td className="p-3 font-semibold text-zinc-800">{e.nombre_completo}</td>
-                  <td className="p-3 text-zinc-600">{h.tipo === 'turno' ? <>{h.hora_entrada}–{h.hora_salida}{h.nombre && <span className="ml-1 text-xs text-zinc-400">{h.nombre}</span>}</> : 'Descanso'}</td>
-                  <td className="p-3 tabular-nums">{ultima ? horaLima(ultima.entrada) : '—'}</td>
-                  <td className="p-3 tabular-nums">{ultima?.salida ? horaLima(ultima.salida) : '—'}</td>
-                  <td className="p-3">{tarde > reglas.tolerancia_min ? <Pildora tono="aviso">{formatoMin(tarde)}</Pildora> : tarde > 0 ? <span className="text-xs text-zinc-500">{tarde} min (tolerado)</span> : '—'}</td>
-                  <td className="p-3">
+                <tr key={e.id} className={`hover:bg-zinc-50 ${estado === 'Sin marcar' ? 'bg-red-50/50' : ''}`}>
+                  <td className="px-4 py-3"><Persona nombre={e.nombre_completo} /></td>
+                  <td className="px-4 py-3 text-zinc-600">{h.tipo === 'turno' ? <>{h.hora_entrada}–{h.hora_salida}{h.nombre && <span className="ml-1 text-xs text-zinc-400">{h.nombre}</span>}</> : 'Descanso'}</td>
+                  <td className="px-4 py-3 tabular-nums">{ultima ? horaLima(ultima.entrada) : '—'}</td>
+                  <td className="px-4 py-3 tabular-nums">{ultima?.salida ? horaLima(ultima.salida) : '—'}</td>
+                  <td className="px-4 py-3">{tarde > reglas.tolerancia_min ? <Pildora tono="aviso">{formatoMin(tarde)}</Pildora> : tarde > 0 ? <span className="text-xs text-zinc-500">{tarde} min (tolerado)</span> : '—'}</td>
+                  <td className="px-4 py-3">
                     <Pildora tono={tono}>{estado}</Pildora>
                     {antes > reglas.tolerancia_min && <span className="ml-1"><Pildora tono="aviso">Salió {formatoMin(antes)} antes</Pildora></span>}
                     {excRef > reglas.tolerancia_min && <span className="ml-1"><Pildora tono="aviso">Refrigerio +{formatoMin(excRef)}</Pildora></span>}
@@ -489,7 +500,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                   </td>
                 </tr>
               ))}
-              {!filas.length && <tr><td colSpan="6" className="p-8 text-center text-zinc-400">Aún no hay empleados con asistencia activa. Ve a "Empleados y horarios".</td></tr>}
+              {!filas.length && <tr><td colSpan="6" className="px-4 py-10 text-center text-zinc-500">Aún no hay empleados con asistencia activa. Ve a "Empleados y horarios".</td></tr>}
             </tbody>
           </table>
         </div>
@@ -514,7 +525,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
         </div>
         <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] uppercase tracking-wider text-zinc-500">
+            <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
               <tr><th className={th}>Fecha</th><th className={th}>Empleado</th><th className={th}>Entrada</th><th className={th}>Salida</th><th className={th}>Horas</th><th className={th}>Tardanza</th><th className={th}>Detalle</th><th className={th}></th></tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
@@ -522,13 +533,13 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                 const t = minutosTarde(a.entrada, a.entrada_programada)
                 return (
                   <tr key={a.id} className="hover:bg-zinc-50">
-                    <td className="p-3 whitespace-nowrap">{fechaCorta(a.fecha)}</td>
-                    <td className="p-3 font-semibold text-zinc-800">{nombre[a.usuario_id] || '—'}</td>
-                    <td className="p-3 tabular-nums">{horaLima(a.entrada)}</td>
-                    <td className="p-3 tabular-nums">{a.salida ? horaLima(a.salida) : <span className="text-emerald-700">en curso</span>}</td>
-                    <td className="p-3 tabular-nums">{a.estado === 'sin_salida' ? '—' : a.salida ? formatoMin(minutosTrabajados(a)) : ''}</td>
-                    <td className="p-3">{t > reglas.tolerancia_min ? <Pildora tono="aviso">{formatoMin(t)}</Pildora> : t > 0 ? <span className="text-xs text-zinc-500">{t} min (tolerado)</span> : '—'}</td>
-                    <td className="p-3 text-xs text-zinc-500">
+                    <td className="px-4 py-3 whitespace-nowrap">{fechaCorta(a.fecha)}</td>
+                    <td className="px-4 py-3 font-medium text-zinc-900">{nombre[a.usuario_id] || '—'}</td>
+                    <td className="px-4 py-3 tabular-nums">{horaLima(a.entrada)}</td>
+                    <td className="px-4 py-3 tabular-nums">{a.salida ? horaLima(a.salida) : <span className="text-emerald-700">en curso</span>}</td>
+                    <td className="px-4 py-3 tabular-nums">{a.estado === 'sin_salida' ? '—' : a.salida ? formatoMin(minutosTrabajados(a)) : ''}</td>
+                    <td className="px-4 py-3">{t > reglas.tolerancia_min ? <Pildora tono="aviso">{formatoMin(t)}</Pildora> : t > 0 ? <span className="text-xs text-zinc-500">{t} min (tolerado)</span> : '—'}</td>
+                    <td className="px-4 py-3 text-xs text-zinc-500">
                       {a.estado === 'sin_salida' && <Pildora tono="malo">Sin salida: revisar</Pildora>}{' '}
                       {a.origen === 'manual' && <Pildora tono="neutro">Manual</Pildora>}{' '}
                       {minutosAntes(a) > reglas.tolerancia_min && <Pildora tono="aviso">Salió {formatoMin(minutosAntes(a))} antes</Pildora>}
@@ -537,11 +548,11 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                       {refrigerioReal(a) !== null && <Pildora tono={minutosExcesoRefrigerio(a) > reglas.tolerancia_min ? 'aviso' : 'neutro'}>Refrigerio {formatoMin(refrigerioReal(a))}</Pildora>}
                       {a.nota && <span className="ml-1">{a.nota}</span>}
                     </td>
-                    <td className="p-3 text-right"><button type="button" className={btnMini} onClick={() => abrirRegistro(a)}>Editar</button></td>
+                    <td className="px-4 py-3 text-right"><button type="button" className={btnMini} onClick={() => abrirRegistro(a)}>Editar</button></td>
                   </tr>
                 )
               })}
-              {!lista.length && <tr><td colSpan="8" className="p-8 text-center text-zinc-400">No hay registros en {mesLargo(mes)}.</td></tr>}
+              {!lista.length && <tr><td colSpan="8" className="px-4 py-10 text-center text-zinc-500">No hay registros en {mesLargo(mes)}.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -559,25 +570,25 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       </div>
       <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] uppercase tracking-wider text-zinc-500">
+          <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
             <tr><th className={th}>Empleado</th><th className={th}>Días con horario</th><th className={th}>Asistió</th><th className={th}>Faltas</th><th className={th}>Tardanzas</th><th className={th}>Sal. anticipadas</th><th className={th}>Horas</th><th className={th}>Sueldo</th><th className={`${th} text-right`}>Descuento sugerido</th><th className={th}></th></tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
             {resumen.map(({ e, r }) => (
               <Fragment key={e.id}>
                 <tr className="hover:bg-zinc-50">
-                  <td className="p-3 font-semibold text-zinc-800">{e.nombre_completo}</td>
-                  <td className="p-3 tabular-nums">{r.programados}</td>
-                  <td className="p-3 tabular-nums">{r.asistidos}</td>
-                  <td className="p-3">{r.faltas.length ? <Pildora tono="malo">{r.faltas.length}</Pildora> : '0'}{r.justificadas > 0 && <span className="ml-1 text-xs text-zinc-500">+{r.justificadas} justif.</span>}</td>
-                  <td className="p-3">{r.tardanzas.cantidad ? <Pildora tono="aviso">{r.tardanzas.cantidad} · {formatoMin(r.tardanzas.minutosEfectivos)}</Pildora> : '0'}</td>
-                  <td className="p-3">{r.salidasAnticipadas.cantidad ? <Pildora tono="aviso">{r.salidasAnticipadas.cantidad} · {formatoMin(r.salidasAnticipadas.minutosEfectivos)}</Pildora> : '0'}</td>
-                  <td className="p-3 tabular-nums">{formatoMin(r.minutosTrabajados)}</td>
-                  <td className="p-3 tabular-nums">{sueldos[e.id] ? soles(sueldos[e.id]) : <span className="text-xs text-zinc-400">sin sueldo</span>}</td>
-                  <td className="p-3 text-right font-bold tabular-nums text-red-600" title={`Faltas ${soles(r.descuentoFaltas)} + tardanzas ${soles(r.descuentoTardanza)}`}>
+                  <td className="px-4 py-3"><Persona nombre={e.nombre_completo} /></td>
+                  <td className="px-4 py-3 tabular-nums">{r.programados}</td>
+                  <td className="px-4 py-3 tabular-nums">{r.asistidos}</td>
+                  <td className="px-4 py-3">{r.faltas.length ? <Pildora tono="malo">{r.faltas.length}</Pildora> : '0'}{r.justificadas > 0 && <span className="ml-1 text-xs text-zinc-500">+{r.justificadas} justif.</span>}</td>
+                  <td className="px-4 py-3">{r.tardanzas.cantidad ? <Pildora tono="aviso">{r.tardanzas.cantidad} · {formatoMin(r.tardanzas.minutosEfectivos)}</Pildora> : '0'}</td>
+                  <td className="px-4 py-3">{r.salidasAnticipadas.cantidad ? <Pildora tono="aviso">{r.salidasAnticipadas.cantidad} · {formatoMin(r.salidasAnticipadas.minutosEfectivos)}</Pildora> : '0'}</td>
+                  <td className="px-4 py-3 tabular-nums">{formatoMin(r.minutosTrabajados)}</td>
+                  <td className="px-4 py-3 tabular-nums">{sueldos[e.id] ? soles(sueldos[e.id]) : <span className="text-xs text-zinc-400">sin sueldo</span>}</td>
+                  <td className="px-4 py-3 text-right font-semibold tabular-nums text-red-600" title={`Faltas ${soles(r.descuentoFaltas)} + tardanzas ${soles(r.descuentoTardanza)}`}>
                     {r.descuentoTotal > 0 ? '− ' + soles(r.descuentoTotal) : '—'}
                   </td>
-                  <td className="p-3 text-right">{(r.faltas.length > 0 || r.sinSalida > 0 || r.descuentoTotal > 0 || r.refrigerioExcedido.cantidad > 0) && <button type="button" className={btnMini} onClick={() => setAbierto(abierto === e.id ? null : e.id)}>{abierto === e.id ? 'Ocultar' : 'Detalle'}</button>}</td>
+                  <td className="px-4 py-3 text-right">{(r.faltas.length > 0 || r.sinSalida > 0 || r.descuentoTotal > 0 || r.refrigerioExcedido.cantidad > 0) && <button type="button" className={btnMini} onClick={() => setAbierto(abierto === e.id ? null : e.id)}>{abierto === e.id ? 'Ocultar' : 'Detalle'}</button>}</td>
                 </tr>
                 {abierto === e.id && (
                   <tr className="bg-zinc-50">
@@ -610,7 +621,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
                 )}
               </Fragment>
             ))}
-            {!resumen.length && <tr><td colSpan="10" className="p-8 text-center text-zinc-400">Aún no hay empleados con asistencia activa.</td></tr>}
+            {!resumen.length && <tr><td colSpan="10" className="px-4 py-10 text-center text-zinc-500">Aún no hay empleados con asistencia activa.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -622,7 +633,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       <p className="mb-4 text-xs text-zinc-500">Los empleados salen de la sección Usuarios. Cada uno necesita un PIN de 4 a 6 dígitos y un horario para que se calculen tardanzas y faltas.</p>
       <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] uppercase tracking-wider text-zinc-500">
+          <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
             <tr><th className={th}>Empleado</th><th className={th}>Marcación</th><th className={th}>PIN</th><th className={th}>Horario</th><th className={th}>Control desde</th><th className={th}></th></tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
@@ -630,16 +641,16 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
               const c = cfgDe[u.id], hs = resumenHorario(u.id)
               return (
                 <tr key={u.id} className="hover:bg-zinc-50">
-                  <td className="p-3"><p className="font-semibold text-zinc-800">{u.nombre_completo}</p><p className="text-xs capitalize text-zinc-500">{u.rol}</p></td>
-                  <td className="p-3">
+                  <td className="px-4 py-3"><Persona nombre={u.nombre_completo} sub={u.rol} /></td>
+                  <td className="px-4 py-3">
                     <button type="button" disabled={guardando} onClick={() => alternarActivo(u)} className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${c?.activo ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-zinc-200 bg-zinc-100 text-zinc-500'}`}>
                       {c?.activo ? 'Activa' : 'Desactivada'}
                     </button>
                   </td>
-                  <td className="p-3">{c?.tiene_pin ? <Pildora tono="ok">Con PIN</Pildora> : <Pildora tono="aviso">Sin PIN</Pildora>}</td>
-                  <td className="p-3 text-xs text-zinc-600">{hs || <Pildora tono="aviso">Sin horario</Pildora>}</td>
-                  <td className="p-3 text-xs tabular-nums text-zinc-500">{c?.control_desde ? c.control_desde.split('-').reverse().join('/') : '—'}</td>
-                  <td className="p-3 text-right whitespace-nowrap">
+                  <td className="px-4 py-3">{c?.tiene_pin ? <Pildora tono="ok">Con PIN</Pildora> : <Pildora tono="aviso">Sin PIN</Pildora>}</td>
+                  <td className="px-4 py-3 text-xs text-zinc-600">{hs || <Pildora tono="aviso">Sin horario</Pildora>}</td>
+                  <td className="px-4 py-3 text-xs tabular-nums text-zinc-500">{c?.control_desde ? c.control_desde.split('-').reverse().join('/') : '—'}</td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
                     <button type="button" className={`${btnMini} mr-1`} onClick={() => setModal({ t: 'pin', d: { usuario_id: u.id, nombre: u.nombre_completo, pin: '' } })}>{c?.tiene_pin ? 'Cambiar PIN' : 'Asignar PIN'}</button>
                     <button type="button" className={btnMini} onClick={() => abrirHorario(u)}>Horario</button>
                   </td>
@@ -655,7 +666,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
   const vistaReglas = () => (
     <div className="grid gap-6 lg:grid-cols-2">
       <div className="rounded-xl border border-zinc-200 bg-white p-5">
-        <h3 className="mb-4 text-sm font-bold text-zinc-800">Reglas de tardanzas, faltas y descuentos</h3>
+        <h3 className="mb-4 text-base font-semibold text-zinc-900">Reglas de tardanzas, faltas y descuentos</h3>
         <div className="grid grid-cols-2 gap-3">
           <Campo label="Tolerancia (minutos)"><input type="number" min="0" className={inp} value={reglas.tolerancia_min} onChange={(e) => setReglas({ ...reglas, tolerancia_min: e.target.value })} /></Campo>
           <Campo label="Días base del mes"><input type="number" min="1" max="31" className={inp} value={reglas.dias_base} onChange={(e) => setReglas({ ...reglas, dias_base: e.target.value })} /></Campo>
@@ -700,7 +711,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
       </div>
       <div className="rounded-xl border border-zinc-200 bg-white p-5">
         <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-zinc-800">Feriados y justificaciones · {mesLargo(mes)}</h3>
+          <h3 className="text-base font-semibold text-zinc-900">Feriados y justificaciones · {mesLargo(mes)}</h3>
           <button type="button" className={btnMini} onClick={() => setModal({ t: 'excepcion', d: { tipo: 'feriado', usuario_id: '', fecha: `${mes}-01`, nota: '' } })}>+ Feriado</button>
         </div>
         <div className="mb-3"><input type="month" className={inp} value={mes} onChange={(e) => e.target.value && setMes(e.target.value)} /></div>
@@ -715,7 +726,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
               <button type="button" className="text-xs font-semibold text-red-600 hover:underline" onClick={() => quitarExcepcion(x)}>Quitar</button>
             </li>
           ))}
-          {!excep.length && <li className="py-6 text-center text-sm text-zinc-400">Sin feriados ni justificaciones en este mes.</li>}
+          {!excep.length && <li className="py-6 text-center text-sm text-zinc-500">Sin feriados ni justificaciones en este mes.</li>}
         </ul>
       </div>
     </div>
@@ -771,7 +782,7 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
     if (modal.t === 'horario') return (
       <Modal titulo={`Horario de ${d.nombre}`} onClose={() => setModal(null)}>
         {sql3 && (
-          <div className="mb-1 grid grid-cols-[4.5rem_1fr_1fr_5.5rem] gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="mb-1 grid grid-cols-[4.5rem_1fr_1fr_5.5rem] gap-2 text-xs font-medium text-zinc-500">
             <span /><span>Entrada</span><span>Salida</span><span>Refrig. (min)</span>
           </div>
         )}
@@ -839,13 +850,16 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
 
   return (
     <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 p-6">
-        <div>
-          <h2 className="text-xl font-bold text-zinc-800"><Clock className="-mt-0.5 mr-1.5 inline h-4 w-4 text-zinc-500" />Asistencia</h2>
-          <p className="mt-1 text-xs text-zinc-500">Entradas y salidas, tardanzas, faltas y descuentos de sueldo.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-4 sm:px-6">
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-zinc-900 text-white"><Clock className="h-5 w-5" /></span>
+          <div>
+            <h2 className="text-lg font-semibold leading-tight text-zinc-900">Asistencia</h2>
+            <p className="text-sm text-zinc-500">Entradas y salidas, tardanzas, faltas y descuentos de sueldo.</p>
+          </div>
         </div>
         {onAbrirMarcador && (
-          <button type="button" onClick={onAbrirMarcador} className={`${btnP} inline-flex items-center gap-2`}>
+          <button type="button" onClick={onAbrirMarcador} className={btnP}>
             <Monitor className="h-4 w-4" />Abrir marcador
           </button>
         )}
@@ -855,12 +869,12 @@ export default function AsistenciaAdmin({ notificar = () => {}, onAbrirMarcador 
         {TABS.map(([id, t]) => (
           <button key={id} role="tab" aria-selected={tab === id} type="button"
             onClick={(e) => { setTab(id); e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }) }}
-            className={'-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition ' + (tab === id ? 'border-zinc-900 text-zinc-900' : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-800')}>{t}</button>
+            className={'-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition focus:outline-none focus-visible:bg-zinc-50 ' + (tab === id ? 'border-zinc-900 text-zinc-900' : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-800')}>{t}</button>
         ))}
       </nav>
 
-      <div className="p-6">
-        {cargando && <p className="text-zinc-500">Cargando…</p>}
+      <div className="bg-zinc-50 p-4 sm:p-6">
+        {cargando && <p className="py-10 text-center text-sm text-zinc-500">Cargando…</p>}
         {!cargando && error && (
           <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800"><TriangleAlert className="-mt-0.5 mr-1 inline h-4 w-4" />{error}</p>
         )}

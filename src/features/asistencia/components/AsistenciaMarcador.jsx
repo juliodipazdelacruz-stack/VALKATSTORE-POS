@@ -1,5 +1,5 @@
 // src/AsistenciaMarcador.jsx
-// Marcador de entrada, refrigerio y salida para la PC compartida del local.
+// Marcador de entrada, refrigerio y salida para la PC compartida del local
 // Se abre con la sesión del cajero o del administrador; cada empleado elige su nombre y pone su PIN.
 // Por privacidad no se muestra quién está dentro, fuera o en refrigerio: eso se ve en Asistencia → Hoy.
 import { useCallback, useEffect, useState } from 'react'

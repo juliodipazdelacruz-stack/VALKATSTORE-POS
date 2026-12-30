@@ -88,6 +88,34 @@ export const turnoDelDia = (fecha, horarios, programacion) => crearResolvedorTur
 export const minutosTarde = (entradaISO, programadaISO) =>
   programadaISO ? Math.max(0, Math.floor((new Date(entradaISO) - new Date(programadaISO)) / 60000)) : 0
 
+/**
+ * Tardanza de cada marcación y cuánto se compensó saliendo más tarde EL MISMO DÍA (si la regla está activa).
+ * Devuelve un Map: marcación -> { tarde, compensado, pendiente }. Sin límite de minutos.
+ */
+export function compensarTardanzas(asistencias, reglas = {}) {
+  const dias = new Map()
+  for (const a of asistencias) {
+    const clave = `${a.usuario_id}|${a.fecha}`
+    if (!dias.has(clave)) dias.set(clave, [])
+    dias.get(clave).push(a)
+  }
+  const res = new Map()
+  for (const marcas of dias.values()) {
+    // Minutos que se quedó después de su hora de salida (no cuenta si no marcó la salida)
+    let extra = reglas.compensar_tardanza === true
+      ? Math.max(0, ...marcas.map((a) => (a.salida && a.salida_programada && a.estado !== 'sin_salida'
+        ? Math.floor((new Date(a.salida) - new Date(a.salida_programada)) / 60000) : 0)))
+      : 0
+    for (const a of [...marcas].sort((x, y) => new Date(x.entrada) - new Date(y.entrada))) {
+      const tarde = minutosTarde(a.entrada, a.entrada_programada)
+      const compensado = Math.min(tarde, extra)
+      extra -= compensado
+      res.set(a, { tarde, compensado, pendiente: tarde - compensado })
+    }
+  }
+  return res
+}
+
 // Minutos que salió antes de la hora programada (no cuenta si el turno se cerró solo o la salida fue autorizada)
 export const minutosAntes = (a) =>
   a.salida && a.salida_programada && a.estado !== 'sin_salida' && !a.salida_autorizada
@@ -123,6 +151,7 @@ export const DIAS_CORTOS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom
  *  - Falta: día con turno ya cerrado (anterior a hoy), sin marcación, sin feriado ni justificación.
  *  - Descanso: si la regla está activa, cada falta descuenta además 1/divisor de un día (la semana debe tener descanso).
  *  - Tardanza, salida anticipada y exceso de refrigerio: pasada la tolerancia cuentan todos los minutos.
+ *  - Compensación: si la regla está activa, salir más tarde el mismo día reduce la tardanza.
  *  - Horas trabajadas y valor del minuto usan la jornada NETA (se resta el refrigerio).
  *  - Descuento: falta = 1 día de sueldo (sueldo ÷ días base); minutos × valor del minuto.
  */
@@ -154,9 +183,12 @@ export function calcularMes({ mes, hoy, usuarioId, control_desde, horarios = [],
   let cantidad = 0, minutosEfectivos = 0, minutosBrutos = 0, trabajados = 0, sinSalida = 0
   let antCantidad = 0, antEfectivos = 0, antBrutos = 0
   let refCantidad = 0, refEfectivos = 0, refBrutos = 0
+  const tardanzasDia = compensarTardanzas(asistencias, reglas)
+  let compensados = 0
   for (const a of asistencias) {
-    const t = minutosTarde(a.entrada, a.entrada_programada)
-    minutosBrutos += t
+    const { tarde, compensado, pendiente: t } = tardanzasDia.get(a)
+    minutosBrutos += tarde
+    compensados += compensado
     if (t > tol) { cantidad++; minutosEfectivos += t }
     const ant = minutosAntes(a)
     antBrutos += ant
@@ -183,7 +215,7 @@ export function calcularMes({ mes, hoy, usuarioId, control_desde, horarios = [],
 
   return {
     mes, programados, asistidos: fechasConEntrada.size, faltas, justificadas, faltasConDescanso,
-    tardanzas: { cantidad, minutosEfectivos, minutosBrutos },
+    tardanzas: { cantidad, minutosEfectivos, minutosBrutos, minutosCompensados: compensados },
     salidasAnticipadas: { cantidad: antCantidad, minutosEfectivos: antEfectivos, minutosBrutos: antBrutos },
     refrigerioExcedido: { cantidad: refCantidad, minutosEfectivos: refEfectivos, minutosBrutos: refBrutos },
     minutosTrabajados: trabajados, sinSalida,

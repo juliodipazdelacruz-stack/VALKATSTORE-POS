@@ -107,7 +107,7 @@ export default function AsistenciaMarcador({ onSalir, supabaseAuth, exigirAdmin 
     }
   }
 
-  const marcar = async (ev) => {
+  const marcar = async (ev, accionElegida) => {
     ev.preventDefault()
     if (enviando) return
     if (!usuario) { setMensaje('Elige tu nombre.'); return }
@@ -117,7 +117,7 @@ export default function AsistenciaMarcador({ onSalir, supabaseAuth, exigirAdmin 
     const lista = await supabase.rpc('asistencia_kiosko_lista')
     const persona = lista.data?.find((e) => String(e.usuario) === usuario)
     if (!persona) { setEnviando(false); setMensaje('No se pudo verificar. Intenta de nuevo.'); return }
-    const { data, error } = await supabase.rpc('asistencia_marcar', { p_usuario: persona.usuario, p_pin: pin, p_accion: siguienteAccion(persona) })
+    const { data, error } = await supabase.rpc('asistencia_marcar', { p_usuario: persona.usuario, p_pin: pin, p_accion: accionElegida || siguienteAccion(persona) })
     setEnviando(false)
     if (error) { setMensaje('No se pudo marcar: ' + error.message); setPin(''); return }
     if (!data?.ok) {
@@ -132,6 +132,8 @@ export default function AsistenciaMarcador({ onSalir, supabaseAuth, exigirAdmin 
   }
 
   const reloj = partesLima(ahora)
+  const elegido = empleados.find((e) => String(e.usuario) === usuario)
+  const accion = elegido ? siguienteAccion(elegido) : null
   return (
     <div className="fixed inset-0 z-[80] flex flex-col overflow-y-auto bg-zinc-50">
       {/* Cabecera */}
@@ -178,8 +180,14 @@ export default function AsistenciaMarcador({ onSalir, supabaseAuth, exigirAdmin 
             <p role={mensaje ? 'alert' : undefined} className="my-2 min-h-[2.5rem] text-sm font-medium text-red-600">{mensaje}</p>
             <button type="submit" disabled={enviando || !usuario || pin.length < 4}
               className={`w-full rounded-lg bg-emerald-600 py-3.5 text-base font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-40 ${FOCO}`}>
-              {enviando ? 'Registrando…' : 'Marcar'}
+              {enviando ? 'Registrando…' : accion ? `Marcar: ${TIPOS[accion]}` : 'Marcar'}
             </button>
+            {accion === 'refrigerio_inicio' && (
+              <button type="button" onClick={(ev) => marcar(ev, 'salida')} disabled={enviando || pin.length < 4}
+                className={`mt-2 w-full rounded-lg border border-zinc-300 bg-white py-3 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-40 ${FOCO}`}>
+                Marcar: Salida (ya me voy)
+              </button>
+            )}
           </form>
         )}
 
